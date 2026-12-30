@@ -28,7 +28,7 @@ Rules the lint step enforces before anything runs:
 - No `time.sleep`. Use `ui.read` for the viewer and `ui.wait_until` for the app.
 - The last line is a `ui.read`, so that the result stays on screen. Any length will do that keeps it there for 0.8 s; `ui.read(1.4, 1.9)` is a good one.
 - With `--before` and `--after`, at least one `ui.mark(name)`. A pair needs one to have a picture to compare.
-- Nothing is drawn on the picture: no windows of the flow's own (Xlib, tkinter), no screenkey or similar in `PACKAGES`, `FILES` or a command, no elements or CSS put into the page (`add_style_tag`, `evaluate`, `add_init_script`), no ffmpeg `drawtext`, `drawbox` or `overlay`. The flow, its helper scripts and the start scripts in `FILES` are read; the app's own source may draw what it likes. The owner of the clip can allow an exception, see `--owner-approved-overlay` in [CLI.md](./CLI.md).
+- Nothing is drawn on the picture: no windows of the flow's own (Xlib, tkinter), no screenkey or similar in `PACKAGES`, `FILES` or a command, no elements or CSS put into the page (`add_style_tag`, `evaluate`, `add_init_script`), no ffmpeg `drawtext`, `drawbox` or `overlay`. The flow, its helper scripts and the start scripts in `FILES` are read. So are the page files that get served: the folder of `URL`, `BEFORE` and `AFTER`, `FILES`, and with `BASE` what lies beside the flow. A page made for the recording may not draw click rings or list keys or clicks; folders such as `node_modules`, `dist`, `vendor` and `lib` are skipped. The owner of the clip can allow an exception, see `--owner-approved-overlay` in [CLI.md](./CLI.md).
 
 ## Settings
 

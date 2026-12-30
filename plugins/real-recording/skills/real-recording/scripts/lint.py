@@ -4,12 +4,14 @@ import os
 import re
 from pathlib import Path
 
+import pagemarks
+
 SETTINGS = {"URL", "LAUNCH", "SERVE", "BEFORE", "AFTER", "FILES", "PACKAGES", "BASE", "NETWORK", "WINDOWS", "START", "SCALE", "VALUES"}
 UI = {"click", "move", "drag", "type", "scroll", "read", "mark", "wait_until", "hand", "page", "widget", "box", "aim", "out"}
 ACTS = {"click", "dblclick", "fill", "press", "press_sequentially", "type", "check", "uncheck", "select_option", "hover", "tap",
         "drag_to", "set_input_files", "goto", "reload", "dispatch_event", "clear", "focus"}
 
-# Marks on the picture. The app's own source may draw what it likes; the flow and its helpers may not.
+# Marks on the picture. An app may draw what it likes; the flow, its helpers and pages made for the recording may not (pagemarks.py).
 TOOLS = re.compile(r"(?:^|[\s;&|/=('\"])(screenkey|key-?mon|showmethekey(?:-gtk|-cli)?|wshowkeys|keycastr|kmcaster|carnac|keyviz|gromit(?:-mpx)?|"
                    r"highlight-pointer|find-cursor|osd_cat|aosd_cat|xosd-bin|ardesia)(?=$|[\s;&|)'\".:=])", re.I)
 WINDOW = re.compile(r"\b(create_window|XCreateWindow|XCreateSimpleWindow|shape_mask|shape_rectangles|XShapeCombine\w+)\b")
@@ -118,19 +120,37 @@ def in_file(path, name, folder):
         yield from in_text(path.read_text(encoding="utf-8", errors="replace"), name, True)
 
 
-def overlays(path, files=(), commands=()):
-    """[what would add a mark to the picture, ...] in the flow, its FILES and more files and commands from the command line."""
+def page_folder(url, folder):
+    """What realrec copies and serves for this URL: the top folder of the path, or None."""
+    name = url.split("?")[0].split("#")[0]
+    page = next((p for p in (folder / name, Path.cwd() / name) if p.is_file()), None) if "://" not in url else None
+    parts = Path(name).parts
+    return page and (page.parents[len(parts) - 2] if len(parts) > 1 and ".." not in parts and not Path(name).is_absolute() else page.parent)
+
+
+def overlays(path, files=(), commands=(), urls=()):
+    """[what would add a mark to the picture, ...] in the flow, its pages and FILES, and more files, commands and pages from the command line."""
     path = Path(path)
     text = path.read_text(encoding="utf-8")
     try:
-        told = settings(ast.parse(text)).get("FILES", [])
+        flow = settings(ast.parse(text))
     except SyntaxError:
         return []  # check() names it
     got = [*in_python(text, path.name, path.parent), *(line.replace(" line 1:", ":", 1) for c in commands for line in in_text(c, "--serve", True))]
-    for name in [*told, *files]:
+    pages = {}
+    for name in [*flow.get("FILES", []), *files]:
         found = next((p for p in (path.parent / name, Path.cwd() / name) if p.exists()), None)
         if found:
             got += in_file(found, Path(name).name, path.parent)
+            pages[found.resolve()] = Path(name).name
+    for url in [*urls, *(flow.get(k) for k in ("URL", "BEFORE", "AFTER"))]:
+        if isinstance(url, str) and (top := page_folder(url, path.parent)):
+            pages[top.resolve()] = top.resolve().name
+    if "BASE" in flow and path.parent.resolve() not in pages:  # the page is in the image; its source usually lies beside the flow
+        pages |= {p.resolve(): p.name for p in sorted(path.parent.iterdir())
+                  if p.name not in pagemarks.SKIP and (p.is_dir() or p.suffix.lower() in pagemarks.TYPES - {".py"})}
+    for found, name in pages.items():
+        got += pagemarks.in_path(found, name)
     return list(dict.fromkeys(got))
 
 

@@ -2,7 +2,7 @@
 
 ## 未发布
 
-- 静态检查会拒绝在画面上画东西的 flow：点击圈、按键显示、字幕。只有 `--owner-approved-overlay REASON` 能放行，理由会写进 `verdict.json`。
+- 静态检查会拒绝在画面上画东西的 flow 和为它写的页面：点击圈、按键显示、按键或点击列表、字幕。只有 `--owner-approved-overlay REASON` 能放行，理由会写进 `verdict.json`。
 - `--real-desktop`：可以用 `REALREC_SCREEN_COMMAND` 在录制前打开虚拟屏，录完关掉。
 - `--real-desktop`：合上盖子、你自己的窗口也在虚拟屏上时能正常录制；也能打开本地 `file:` 网页。
 

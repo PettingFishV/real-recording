@@ -63,6 +63,95 @@ ring.shape_mask(shape.SO.Set, shape.SK.Bounding, 0, 0, mask)
 BADGE = "() => { const keys = document.createElement('div'); document.body.append(keys) }"
 
 
+# Shapes seen in real recordings: (file, text, what the message says).
+PAGE_MARKS = [
+    ("main.js", """addEventListener('pointerdown', e => { const r = document.createElement('div'); r.className = 'ring';
+  r.style.left = e.clientX + 'px'; r.style.top = e.clientY + 'px'; document.body.append(r); setTimeout(() => r.remove(), 620); }, true);""", "click mark"),
+    ("main.js", """window.addEventListener("mousedown",t=>{const n=document.createElement("i");n.style.cssText=`left:${t.pageX}px;top:${t.pageY}px`,document.body.appendChild(n),setTimeout(()=>n.remove(),400)})""", "click mark"),
+    ("main.js", """const halo = document.querySelector('#halo');
+document.addEventListener('mousemove', e => { halo.style.left = e.clientX + 'px'; });""", "click mark"),
+    ("page.html", """<b id=keys></b><script>const keys = document.getElementById('keys');
+addEventListener('keydown', e => { keys.textContent = e.key === ' ' ? 'Space' : e.key; keys.style.visibility = 'visible'; }, true);</script>""", "keys"),
+    ("main.ts", """const names: Record<string, string> = { ' ': 'Space' }
+const add = (text: string, kind = '') => {
+  const key = document.createElement('kbd')
+  key.textContent = text // it's the name
+  strip.append(key)
+}
+document.addEventListener(
+  'keydown',
+  event => {
+    if (event.isComposing || ['Shift', 'Process'].includes(event.key)) return
+    if (event.ctrlKey) add(`Ctrl + ${event.key.toUpperCase()}`, 'chord')
+    else add(names[event.key] ?? event.key)
+  },
+  true,
+)""", "keys"),
+    ("main.ts", """document.addEventListener('keydown', ({ key, code, repeat }) => {
+    if (repeat) return;
+    const chip = document.createElement('kbd');
+    const name = names[key] ?? (plus.includes('Ctrl') ? key.toUpperCase() : key);
+    chip.textContent = [...plus, name].join('+');
+    held.set(code, chip);
+}, true);""", "keys"),
+    ("main.js", """window.addEventListener('keydown', e => {
+    const [keys, time] = line.children;
+    if (e.key.length === 1) { keys.append(e.key); }
+});""", "keys"),
+    ("Keys.vue", """<script setup lang="ts">
+const keys = ref<{ name: string; count: number }[]>([])
+onMounted(() =>
+  document.addEventListener('keydown', (ev) => {
+      const name = names[ev.code]
+      if (!name) return
+      keys.value = [...keys.value.slice(-3), { name, count: 1 }]
+    }, true)
+)
+</script>
+<template><kbd v-for="(key, i) in keys" :key="i">{{ key.name }}</kbd></template>""", "keys"),
+    ("Keys.tsx", """useEffect(() => { window.addEventListener('keydown', onKey) }, [])
+function onKey(e: KeyboardEvent) { setPressed(list => [...list, e.key]) }
+return <p>{pressed.map(k => <kbd>{k}</kbd>)}</p>""", "keys"),
+    ("main.ts", """for (const type of ['keydown', 'keyup', 'blur']) {
+  window.addEventListener(type, event => {
+      const key = (event as KeyboardEvent).key;
+      document.querySelectorAll<HTMLElement>('[data-cap]').forEach(cap => {
+        if (type === 'blur' || cap.dataset.cap === key) cap.classList.toggle('down', type === 'keydown');
+      });
+    }, true);
+}""", "keys"),
+    ("main.js", """document.addEventListener("keydown",({key:e,code:t,repeat:r})=>{if(r)return;const o=[...c],s=document.createElement("kbd"),d=g[e]??(o.includes("Ctrl")?e.toUpperCase():e);s.textContent=[...o,d].join("+"),s.className="down"},!0);""", "keys"),
+    ("main.js", """for(const t of["keydown","keyup","blur"])window.addEventListener(t,e=>{const n=e.key;document.querySelectorAll("[data-cap]").forEach(o=>{(t==="blur"||o.dataset.cap===n)&&o.classList.toggle("down",t==="keydown")})},!0);""", "keys"),
+    ("main.js", """const seen = [];
+document.addEventListener('click', e => {
+  const at = e.composedPath().find(n => n.tagName === 'BUTTON');
+  if (!at) return;
+  seen.push(at.tagName === 'INPUT' ? 'search box' : at.textContent.trim());
+  line.textContent = 'Clicks: ' + seen.slice(-6).join(' > ');
+}, true);""", "clicks"),
+    ("List.vue", """<script setup>
+const add = (name) => { log.value = [...log.value.slice(-5), { name, count: 1 }] }
+onMounted(() => { addEventListener('click', (ev) => ev.detail && add('Click'), true) })
+</script>
+<template><kbd v-for="one in log">{{ one.name }}</kbd></template>""", "clicks"),
+]
+PAGE_PLAIN = [
+    "document.addEventListener('keydown', e => { if (e.key === 'Escape') { menu.remove(); status.textContent = 'Closed'; } });",
+    "window.addEventListener('keydown', e => { const run = commands[e.key]; if (run) { run(); title.textContent = run.label; } });",
+    "document.addEventListener('keydown', e => { const hit = rows.find(r => r.hotkey === e.key); if (hit) name.textContent = hit.name; });",
+    "const pressed = new Set(); addEventListener('keydown', e => { pressed.add(e.code); }); addEventListener('keyup', e => pressed.delete(e.code));",
+    "const typed = []; addEventListener('keydown', e => { typed.push(e.key); if (typed.join('') === SECRET) start(); });",
+    "input.addEventListener('keydown', e => { hint.textContent = e.key; });",
+    "document.addEventListener('mousedown', e => { if (!menu.contains(e.target)) menu.classList.remove('open'); });",
+    "document.addEventListener('click', e => { const id = e.target.dataset.id; open.push(id); label.textContent = 'Saved'; });",
+    "document.addEventListener('pointerdown', e => { x = e.clientX; box.style.left = x + 'px'; });",
+    "document.addEventListener('pointermove', e => { dragged.style.left = e.clientX - dx + 'px'; });",
+    "canvas.addEventListener('click', e => { const p = document.createElement('div'); p.className = 'popup'; p.style.left = e.clientX + 'px'; document.body.append(p); setTimeout(() => p.focus()); });",
+    "document.addEventListener('keydown', e => { document.querySelectorAll('button').forEach(b => b.classList.toggle('focus', b === active)); });",
+    "document.addEventListener('keydown', onKey",
+]
+
+
 class OverlayTest(unittest.TestCase):
     def found(self, flow, files=(), extra=(), commands=()):
         """What the overlay check says about this flow, with files {path: text} beside it."""
@@ -133,6 +222,34 @@ class OverlayTest(unittest.TestCase):
                   "app/index.js": BADGE, "app/node_modules/x/run.sh": "screenkey\n"})):
             with self.subTest(flow):
                 self.assertEqual(self.found(flow, files), [])
+
+    PAGE = GOOD.replace("app/index.html", "page/index.html")
+
+    def test_marks_drawn_by_a_page_made_for_the_recording(self):
+        for name, text, said in PAGE_MARKS:
+            with self.subTest(name + ": " + text[:60]):
+                hits = self.found(self.PAGE, {"page/index.html": "<script src=main.js></script>", f"page/{name}": text})
+                self.assertEqual(len(hits), 1, hits)
+                self.assertIn(said, hits[0])
+                self.assertIn(f"page/{name} line ", hits[0])
+
+    def test_where_page_files_are_looked_for(self):
+        ring = PAGE_MARKS[0][1]
+        flow = 'URL = "http://localhost:8000/"\nSERVE = "serve"\n' + self.PAGE.split("\n", 1)[1]
+        self.assertTrue(self.found('FILES = ["app"]\n' + flow, {"app/x.ts": ring}))
+        self.assertTrue(self.found('FILES = ["x.js"]\n' + flow, {"x.js": ring}))
+        self.assertTrue(self.found('FILES = ["app"]\n' + flow, {"app/board.py": f'MARKS = """<script>{ring}</script>"""\n'}))
+        self.assertTrue(self.found('BASE = "my-image"\n' + flow, {"env/page.html": f"<script>{ring}</script>"}))
+        self.assertTrue(self.found(self.PAGE.replace("URL", "BEFORE", 1), {"page/index.html": "", "page/x.js": ring}))
+        self.assertEqual(self.found(flow, {"env/page.html": f"<script>{ring}</script>"}), [])
+        for path in ("page/node_modules/a/x.js", "page/dist/x.js", "page/vendor/x.js", "page/x.min.js"):
+            with self.subTest(path):
+                self.assertEqual(self.found(self.PAGE, {"page/index.html": "", path: ring}), [])
+
+    def test_ordinary_page_code_passes(self):
+        for text in PAGE_PLAIN:
+            with self.subTest(text[:70]):
+                self.assertEqual(self.found(self.PAGE, {"page/index.html": "", "page/main.js": text}), [])
 
     def test_the_flows_of_this_repository_pass(self):
         top = Path(__file__).resolve().parents[1]

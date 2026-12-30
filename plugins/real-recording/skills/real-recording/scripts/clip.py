@@ -147,7 +147,7 @@ def main():
     told, problems = lint.check(flow, pair=bool(args.before))
     if problems and not args.look:
         fail(2, f"{flow.name}: " + "\n     ".join(problems))
-    drawn, reason = lint.overlays(flow, args.files, [args.serve] if args.serve else []), args.owner_approved_overlay
+    drawn, reason = lint.overlays(flow, args.files, [args.serve] if args.serve else [], [u for u in (args.url, args.before, args.after) if u]), args.owner_approved_overlay
     if reason is not None and not reason.strip():
         fail(2, "--owner-approved-overlay needs the owner's reason")
     if drawn and not args.look:
