@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The lint step refuses a flow that draws on the picture: click rings, key displays, captions. `--owner-approved-overlay REASON` is the only way past it, and `verdict.json` keeps the reason.
 - `--real-desktop`: `REALREC_SCREEN_COMMAND` switches a virtual display on before a take and off after it.
 - `--real-desktop`: records with the lid closed, when your own windows share the virtual display, and opens local `file:` pages.
 

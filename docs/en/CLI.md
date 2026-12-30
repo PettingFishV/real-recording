@@ -40,6 +40,7 @@ python plugins/real-recording/skills/real-recording/scripts/realrec.py flow.py -
 | `--grab` | twice `--fps` | Screen grabs per second |
 | `--memory` | `2500m` | Memory limit of the container |
 | `--keep-raw` | off | Also keeps every take and its raw capture in `takes/` |
+| `--owner-approved-overlay REASON` | none | Records although the lint step found marks on the picture (click rings, key displays, captions). Only when the owner of the clip said yes; the reason and the marks are kept in `verdict.json` |
 | `--real-desktop` | off | Records the real Windows desktop and **takes over its mouse and keyboard**, see [WINDOWS-DESKTOP.md](./WINDOWS-DESKTOP.md) |
 
 `--size` and `--fps` exist, but everything here was tuned and measured at 1920x1080 and 60 fps.

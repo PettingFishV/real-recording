@@ -1,11 +1,26 @@
-"""Read a flow without running it: its settings, and the mistakes that can be seen in the text."""
+"""Read a flow without running it: its settings, the mistakes that can be seen in the text, and marks it would add to the picture."""
 import ast
+import os
+import re
 from pathlib import Path
 
 SETTINGS = {"URL", "LAUNCH", "SERVE", "BEFORE", "AFTER", "FILES", "PACKAGES", "BASE", "NETWORK", "WINDOWS", "START", "SCALE", "VALUES"}
 UI = {"click", "move", "drag", "type", "scroll", "read", "mark", "wait_until", "hand", "page", "widget", "box", "aim", "out"}
 ACTS = {"click", "dblclick", "fill", "press", "press_sequentially", "type", "check", "uncheck", "select_option", "hover", "tap",
         "drag_to", "set_input_files", "goto", "reload", "dispatch_event", "clear", "focus"}
+
+# Marks on the picture. The app's own source may draw what it likes; the flow and its helpers may not.
+TOOLS = re.compile(r"(?:^|[\s;&|/=('\"])(screenkey|key-?mon|showmethekey(?:-gtk|-cli)?|wshowkeys|keycastr|kmcaster|carnac|keyviz|gromit(?:-mpx)?|"
+                   r"highlight-pointer|find-cursor|osd_cat|aosd_cat|xosd-bin|ardesia)(?=$|[\s;&|)'\".:=])", re.I)
+WINDOW = re.compile(r"\b(create_window|XCreateWindow|XCreateSimpleWindow|shape_mask|shape_rectangles|XShapeCombine\w+)\b")
+SHAPED = re.compile(r"\b(shape_mask|shape_rectangles|XShapeCombine\w+|override_redirect|record_create_context)\b")
+FILTER = re.compile(r"\b(drawtext|drawbox)\b|\]\s*(overlay)\b|(?:^|[\s,;'\"])(overlay)=(?=[\w(:'])")
+INJECT = re.compile(r"createElement(?:NS)?\b|insertAdjacent(?:HTML|Element|Text)\b|(?:inner|outer)HTML\s*\+?=(?!=)|adoptedStyleSheets|insertRule\b|attachShadow\b|"
+                    r"\.style(?:\.\w+|\[[^\]]+\])?\s*\+?=(?!=)|style\.setProperty\b|cssText\b|<style\b|setAttribute\(\s*['\"]style\b")
+RUNS_JS = {"evaluate", "evaluate_handle", "evaluate_all", "eval_on_selector", "eval_on_selector_all", "wait_for_function", "add_init_script", "send"}
+ALWAYS = {"add_style_tag": "adds CSS to the page", "add_script_tag": "adds a script to the page", "highlight": "draws a box over the page"}
+TOOLKITS = {"tkinter", "PyQt5", "PyQt6", "PySide2", "PySide6", "wx", "pygame"}
+SKIP = {"node_modules", ".git", "site-packages", ".venv", "venv", "__pycache__", "dist", "build"}
 
 
 def settings(tree):
@@ -33,6 +48,90 @@ def through_ui(func):
             return False
         func = func.value
     return isinstance(func, ast.Name) and func.id == "ui"
+
+
+def in_text(text, name, whole):
+    """Marks in a shell script, or in any text of a helper."""
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        if hit := TOOLS.search(line):
+            yield f"{name} line {n}: {hit[1]} shows keys or clicks on the screen"
+        elif whole and (hit := FILTER.search(line)):
+            yield f"{name} line {n}: ffmpeg {hit[1] or hit[2] or hit[3]} draws on the picture"
+
+
+def in_python(text, name, folder):
+    """Marks added by a flow or a helper module."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return
+    quiet, asked, runs_js, strings = set(), set(), False, []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant):
+            quiet.add(id(n.value))  # a docstring
+        elif isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in SETTINGS for t in n.targets):
+            asked |= {id(c) for c in ast.walk(n.value)}
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+            what = n.func.attr
+            if isinstance(n.func.value, ast.Name) and n.func.value.id == "ui":
+                quiet |= {id(a) for a in n.args}  # what the viewer sees typed or named
+            runs_js |= what in RUNS_JS
+            if what in ALWAYS:
+                yield f"{name} line {n.lineno}: .{what}() {ALWAYS[what]}"
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            for kit in {(a.name if isinstance(n, ast.Import) else n.module or "").split(".")[0] for a in n.names} & TOOLKITS:
+                yield f"{name} line {n.lineno}: {kit} opens a window of its own"
+        if isinstance(n, ast.Attribute) and (hit := WINDOW.search(n.attr)):
+            yield f"{name} line {n.lineno}: {hit[1]} puts a window of its own on the screen"
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            strings.append(n)
+    for n in strings:
+        if id(n) in quiet:
+            continue
+        for said, rule in (("{} shows keys or clicks on the screen", TOOLS), ("{} puts a window of its own on the screen", WINDOW),
+                           ("ffmpeg {} draws on the picture", FILTER), *([("{} adds to the page", INJECT)] if runs_js else [])):
+            if hit := rule.search(n.value):
+                line = n.lineno + n.value[:hit.start(hit.lastindex or 0)].count("\n")
+                yield f"{name} line {line}: {said.format((hit[hit.lastindex] if hit.lastindex else hit[0]).strip())}"
+        if runs_js and id(n) not in asked and re.fullmatch(r"[^\n]+\.(js|mjs|css)", n.value) and (folder / n.value).is_file():
+            for i, line in enumerate((folder / n.value).read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if hit := INJECT.search(line):
+                    yield f"{n.value} line {i}: {hit[0].strip()} adds to the page"
+                    break
+
+
+def in_file(path, name, folder):
+    """Marks added by one of FILES. In a folder, which is the app, only what no app needs counts."""
+    if path.is_dir():
+        for top, dirs, names in os.walk(path):
+            dirs[:] = sorted(d for d in dirs if d not in SKIP)
+            for p in (Path(top) / n for n in sorted(names) if n.endswith((".py", ".sh"))):
+                text, label = p.read_text(encoding="utf-8", errors="replace"), f"{name}/{p.relative_to(path).as_posix()}"
+                yield from in_text(text, label, False)
+                if SHAPED.search(text) and (hit := re.search(r"\bcreate_window\b|\bXCreate\w*Window\b|\brecord_create_context\b", text)):
+                    yield f"{label} line {text[:hit.start()].count(chr(10)) + 1}: {hit[0]} for marks over other windows"
+    elif path.suffix == ".py":
+        yield from in_python(path.read_text(encoding="utf-8", errors="replace"), name, folder)
+    elif path.suffix in (".sh", ".bash"):
+        yield from in_text(path.read_text(encoding="utf-8", errors="replace"), name, True)
+
+
+def overlays(path, files=(), commands=()):
+    """[what would add a mark to the picture, ...] in the flow, its FILES and more files and commands from the command line."""
+    path = Path(path)
+    text = path.read_text(encoding="utf-8")
+    try:
+        told = settings(ast.parse(text)).get("FILES", [])
+    except SyntaxError:
+        return []  # check() names it
+    got = [*in_python(text, path.name, path.parent), *(line.replace(" line 1:", ":", 1) for c in commands for line in in_text(c, "--serve", True))]
+    for name in [*told, *files]:
+        found = next((p for p in (path.parent / name, Path.cwd() / name) if p.exists()), None)
+        if found:
+            got += in_file(found, Path(name).name, path.parent)
+    return list(dict.fromkeys(got))
 
 
 def check(path, pair=False):

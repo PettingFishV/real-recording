@@ -62,6 +62,7 @@ def options():
                     help="play and capture this many times slower, for heavy pages (WebGL) or a weak PC; the clip has normal speed. Raised by itself when frames get lost")
     ap.add_argument("--memory", default="2500m", help="limit for the container")
     ap.add_argument("--keep-raw", action="store_true", help="also keep every take and its raw capture, in takes/")
+    ap.add_argument("--owner-approved-overlay", metavar="REASON", help="only when the owner of the clip said yes: record although the flow draws on the picture; verdict.json keeps the reason")
     ap.add_argument("--real-desktop", action="store_true",
                     help="record the real Windows desktop with record.py: waits until nobody has used the PC for 5 minutes, then TAKES OVER its mouse and keyboard")
     return ap
@@ -146,6 +147,15 @@ def main():
     told, problems = lint.check(flow, pair=bool(args.before))
     if problems and not args.look:
         fail(2, f"{flow.name}: " + "\n     ".join(problems))
+    drawn, reason = lint.overlays(flow, args.files, [args.serve] if args.serve else []), args.owner_approved_overlay
+    if reason is not None and not reason.strip():
+        fail(2, "--owner-approved-overlay needs the owner's reason")
+    if drawn and not args.look:
+        if reason is None:
+            fail(2, "marks on the picture: " + "\n     ".join(drawn) + "\n     -> take them out and run again: the picture shows only what the app, the browser and the system draw."
+                    "\n        If a reviewer or a brief wants them, ask the owner")
+        print(f"OVERLAY APPROVED BY THE OWNER: {reason}\n     " + "\n     ".join(drawn), flush=True)
+    approved = {"owner_approved_overlay": {"reason": reason, "found": drawn}} if reason is not None else {}
     if not hasattr(tarfile, "data_filter"):
         fail(4, f"Python {sys.version.split()[0]} is too old: 3.10.12, 3.11.4, or 3.12 and later")
     args.speed, profile, own = speed_of(args)
@@ -158,6 +168,8 @@ def main():
         cmd += ["--strokes", str(own)] if own else []
         if subprocess.run(cmd + (["--url", args.url] if args.url else [])).returncode:
             fail(1, "record.py stopped, see above")
+        if approved:
+            (out / "verdict.json").write_text(json.dumps({"checked": False, **approved}, indent=1, ensure_ascii=False), encoding="utf-8")
         print(f"RECORDED, NOT CHECKED {out / 'take.mp4'}: run {HOW} track on it and look at the frames")
         sys.exit(5)
     files, ours = {f"work/{flow.name}": flow}, False
@@ -200,6 +212,9 @@ def main():
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         tar.extractall(out, filter="data")
     got = json.loads((out / "verdict.json").read_text(encoding="utf-8"))
+    if approved:
+        got |= approved
+        (out / "verdict.json").write_text(json.dumps(got, indent=1, ensure_ascii=False), encoding="utf-8")
     if got.get("look"):
         print(f"LOOK {out / 'look.png'}\n{got['controls']}")
         return

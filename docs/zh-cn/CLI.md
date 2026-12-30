@@ -40,6 +40,7 @@ python plugins/real-recording/skills/real-recording/scripts/realrec.py flow.py -
 | `--grab` | `--fps` 的两倍 | 每秒抓屏次数 |
 | `--memory` | `2500m` | 容器的内存上限 |
 | `--keep-raw` | 关 | 把每次录制和它的原始素材也保留在 `takes/` 里 |
+| `--owner-approved-overlay REASON` | 无 | 静态检查发现画面上有标记（点击圈、按键显示、字幕）时仍然录制。只在片段的所有者同意后使用；理由和发现的标记写进 `verdict.json` |
 | `--real-desktop` | 关 | 录制真实的 Windows 桌面，并**接管它的鼠标和键盘**，见 [WINDOWS-DESKTOP.md](./WINDOWS-DESKTOP.md) |
 
 `--size` 和 `--fps` 可以改，但这里的一切都是在 1920x1080、60 fps 下调校和测量的。

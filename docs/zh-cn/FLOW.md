@@ -28,6 +28,7 @@ def perform(ui):
 - 不用 `time.sleep`。给观众看用 `ui.read`，等应用用 `ui.wait_until`。
 - 最后一行是一个 `ui.read`，让结果停留在画面上。多长都行，只要结果能停留 0.8 s；`ui.read(1.4, 1.9)` 就很合适。
 - 使用 `--before` 和 `--after` 时，至少有一个 `ui.mark(name)`。对比需要它才有画面可比。
+- 不在画面上画任何东西：flow 不开自己的窗口（Xlib、tkinter），`PACKAGES`、`FILES` 和命令里没有 screenkey 一类的工具，不往页面里加元素或 CSS（`add_style_tag`、`evaluate`、`add_init_script`），不用 ffmpeg 的 `drawtext`、`drawbox`、`overlay`。检查会读 flow、它的辅助脚本和 `FILES` 里的启动脚本；应用自己的源码想画什么都可以。片段的所有者可以批准例外，见 [CLI.md](./CLI.md) 的 `--owner-approved-overlay`。
 
 ## 设置
 

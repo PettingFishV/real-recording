@@ -1,12 +1,18 @@
 """Lint, checks, choice of take and contact-sheet times. No packages needed."""
+import contextlib
 import copy
+import io
+import json
 import random
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/real-recording/skills/real-recording/scripts"))
+import clip
 import human_input as hi
 import lint
 import qc
@@ -49,6 +55,134 @@ class LintTest(unittest.TestCase):
 
     def test_prepare_may_act_on_the_page(self):
         self.assertEqual(self.problems("def perform", 'def prepare(ui):\n    ui.page.click("#x")\ndef perform'), [])
+
+
+RING = '''ring = screen.root.create_window(0, 0, 76, 76, 0, 24, X.InputOutput)
+ring.shape_mask(shape.SO.Set, shape.SK.Bounding, 0, 0, mask)
+'''
+BADGE = "() => { const keys = document.createElement('div'); document.body.append(keys) }"
+
+
+class OverlayTest(unittest.TestCase):
+    def found(self, flow, files=(), extra=(), commands=()):
+        """What the overlay check says about this flow, with files {path: text} beside it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in {"flow.py": flow, **dict(files)}.items():
+                path = Path(tmp) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            return lint.overlays(Path(tmp) / "flow.py", [Path(tmp) / f for f in extra], commands)
+
+    def test_marks_drawn_by_the_flow(self):
+        act = 'ui.click(ui.page.locator("#a"))'
+        for new, said in (
+                ("w = screen.root.create_window(0, 0, 9, 9)", "window"),
+                ("w.shape_mask(1, 2, 3)", "window"),
+                ("import tkinter", "window"),
+                ('open("/tmp/ring.py", "w").write("root.create_window(0, 0, 9, 9)")', "window"),
+                ('subprocess.Popen(["screenkey", "--no-systray"])', "screenkey"),
+                ('subprocess.run("sleep 1; /usr/bin/key-mon &", shell=True)', "key-mon"),
+                ('ui.page.add_style_tag(content="#a { outline: 3px solid red }")', "add_style_tag"),
+                ('ui.page.add_script_tag(url="ring.js")', "add_script_tag"),
+                (f'ui.page.add_init_script("""{BADGE}""")', "createElement"),
+                (f'ui.page.evaluate("""{BADGE}""")', "createElement"),
+                ("ui.page.locator('#a').evaluate(\"e => e.style.outline = '3px solid red'\")", "style"),
+                ("ui.page.evaluate(\"document.body.insertAdjacentHTML('beforeend', '<b>Ctrl+C</b>')\")", "insertAdjacentHTML"),
+                ('ui.page.locator("#a").highlight()', "highlight"),
+                ('subprocess.run(["ffmpeg", "-i", "a.mp4", "-vf", "drawtext=text=Save", "b.mp4"])', "drawtext"),
+                ('subprocess.run(["ffmpeg", "-filter_complex", "[0][1]overlay=10:10", "b.mp4"])', "overlay")):
+            with self.subTest(new):
+                self.assertIn(said, " ".join(self.found(GOOD.replace(act, act + "\n    " + new))))
+
+    def test_a_script_kept_in_a_constant_is_named_by_its_line(self):
+        flow = f'JS = """\n{BADGE}"""\n' + GOOD.replace("def perform", "def prepare(ui):\n    ui.page.evaluate(JS)\n\n\ndef perform")
+        self.assertRegex(self.found(flow)[0], r"^flow\.py line 2: .*createElement")
+
+    def test_marks_in_the_settings_and_files(self):
+        for line, files in (
+                ('PACKAGES = ["screenkey"]', {}),
+                ('SERVE = "node echo.js & sleep 1; exec screenkey --mouse"', {}),
+                ('FILES = ["tools/screenkey"]', {"tools/screenkey": "x"}),
+                ('FILES = ["ring.py"]', {"ring.py": RING}),
+                ('FILES = ["marks.py"]', {"marks.py": f'def on(page):\n    page.evaluate("""{BADGE}""")\n'}),
+                ('FILES = ["app"]', {"app/ring.py": RING}),
+                ('FILES = ["app"]', {"app/start.sh": "#!/bin/sh\nscreenkey &\nexec app\n"})):
+            with self.subTest(line=line, files=list(files)):
+                self.assertTrue(self.found(line + "\n" + GOOD, files))
+
+    def test_marks_from_the_command_line(self):
+        self.assertTrue(self.found(GOOD, {"ring.py": RING}, extra=["ring.py"]))
+        self.assertTrue(self.found(GOOD, commands=["screenkey & npm start"]))
+
+    def test_script_file_beside_the_flow(self):
+        flow = GOOD.replace("    assert", '    ui.page.add_init_script(path="ring.js")\n    assert')
+        self.assertTrue(self.found(flow, {"ring.js": BADGE}))
+        self.assertEqual(self.found(flow, {"ring.js": "Date.now = () => 0"}), [])
+
+    def test_the_app_and_ordinary_flows_pass(self):
+        act = 'ui.click(ui.page.locator("#a"))'
+        for flow, files in (
+                (GOOD, {}),
+                ('"""Records without screenkey; nothing calls create_window."""\n' + GOOD, {}),
+                (GOOD.replace(act, 'ui.type("screenkey")'), {}),
+                (GOOD.replace(act, "ui.wait_until(lambda: ui.page.evaluate(\"document.querySelector('#a').style.color === 'red'\"))"), {}),
+                (GOOD.replace(act, 'ui.page.add_init_script("localStorage.setItem(\'theme\', \'dark\')")'), {}),
+                (GOOD.replace(act, 'ui.click(ui.page.locator(".overlay .caption"))'), {}),
+                ('FILES = ["app"]\nLAUNCH = ["python3", "app/tool.py"]\n' + GOOD,
+                 {"app/tool.py": "import tkinter\ntip = tkinter.Toplevel()\ntip.overrideredirect(True)\n",
+                  "app/index.js": BADGE, "app/node_modules/x/run.sh": "screenkey\n"})):
+            with self.subTest(flow):
+                self.assertEqual(self.found(flow, files), [])
+
+    def test_the_flows_of_this_repository_pass(self):
+        top = Path(__file__).resolve().parents[1]
+        flows = [*top.glob("examples/*/flow.py"), *top.glob("evals/flows/*.py")]
+        self.assertGreaterEqual(len(flows), 5)
+        for flow in flows:
+            with self.subTest(flow.name):
+                self.assertEqual(lint.overlays(flow), [])
+
+
+class OverlayCommandTest(unittest.TestCase):
+    """realrec up to the point where Docker would start."""
+    def run_clip(self, *options):
+        with tempfile.TemporaryDirectory() as tmp:
+            flow, out = Path(tmp) / "flow.py", Path(tmp) / "out"
+            flow.write_text('PACKAGES = ["screenkey"]\n' + GOOD.replace("app/index.html", "http://example.test/"), encoding="utf-8")
+            pack = io.BytesIO()
+            with tarfile.open(fileobj=pack, mode="w") as tar:
+                data = json.dumps({"pass": True, "clips": {}}).encode()
+                info = tarfile.TarInfo("verdict.json")
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+            said = io.StringIO()
+            with mock.patch.object(sys, "argv", ["realrec", str(flow), "--out", str(out), "--speed", "fast", *options]), \
+                    mock.patch.object(clip.rc, "find_docker", return_value=["docker"]), mock.patch.object(clip.rc, "build", return_value="tag"), \
+                    mock.patch.object(clip, "play", return_value=pack.getvalue()) as play, \
+                    contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+                try:
+                    clip.main()
+                    code = 0
+                except SystemExit as e:
+                    code = e.code
+            verdict = out / "verdict.json"
+            return code, said.getvalue(), play.called, json.loads(verdict.read_text(encoding="utf-8")) if verdict.exists() else None
+
+    def test_stops_before_recording(self):
+        code, said, played, verdict = self.run_clip()
+        self.assertEqual((code, played, verdict), (2, False, None))
+        self.assertRegex(said, r"(?s)^FAIL .*screenkey.*-> .*ask the owner")
+
+    def test_the_owner_can_allow_it_and_the_verdict_says_so(self):
+        code, said, played, verdict = self.run_clip("--owner-approved-overlay", "client wants keys, asked 3 May")
+        self.assertEqual((code, played), (0, True))
+        self.assertEqual(verdict["owner_approved_overlay"]["reason"], "client wants keys, asked 3 May")
+        self.assertIn("screenkey", " ".join(verdict["owner_approved_overlay"]["found"]))
+        self.assertIn("client wants keys", said)
+
+    def test_the_approval_needs_a_reason(self):
+        code, _, played, _ = self.run_clip("--owner-approved-overlay", " ")
+        self.assertEqual((code, played), (2, False))
 
 
 def move(ms, corrections, px=400):
