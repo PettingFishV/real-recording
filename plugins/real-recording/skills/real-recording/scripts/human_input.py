@@ -75,8 +75,8 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     if own["spread"] > 1:
         pace = max(min(pace, 0.5), pace * _clip(rng.lognormvariate(0, 0.3 * (own["spread"] - 1)), 0.75, 1.7))
     scale *= pace  # never under half the preset: the recorder then drops frames, and an eye loses the pointer
-    # Throw duration grows with distance so cross-screen moves stay within human peak speeds.
-    first = 0.195 * (dist / 300) ** 0.60 * _clip(rng.lognormvariate(0, 0.12 * min(1, own["spread"])), 0.84, 1.30) * own["throw"]
+    # Throw duration grows gently with distance so long throws stay crisp without flattening at 500 px.
+    first = 0.195 * (dist / 300) ** 0.36 * _clip(rng.lognormvariate(0, 0.12 * min(1, own["spread"])), 0.85, 1.28) * own["throw"]
     small = _clip(1 - (size - 20) / 60, 0, 1)
     draw = rng.random()
     far = _clip((dist - 450) / 250, 0, 1)
@@ -98,7 +98,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             turn += rng.gauss(0, 0.9) + (math.pi if rng.random() < 0.35 else 0)
             ends.append((x1 + rest * math.cos(turn), y1 + rest * math.sin(turn)))
     elif dist >= SHORT_MOVE:
-        first *= 1.25 + 0.15 * far  # straight onto the target: the same throw with a longer brake
+        first *= 1.30 + 0.15 * far  # straight onto the target: the same throw with a longer brake
         if not loose and dist >= 250 and rng.random() < 0.23:
             past = rng.triangular(3, 14, 3) / dist
             px, py = x1 + dx * past, y1 + dy * past
@@ -115,24 +115,24 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     for i, (bx, by) in enumerate(ends):
         span = math.hypot(bx - ax, by - ay)
         if i == 0:
-            dur0 = first * (span / dist) ** 0.40 if fixes and dist > 0 else first
+            dur0 = first * (span / dist) ** 0.45 if fixes and dist > 0 else first
             a, b = 0.0, dur0
             wide = max(1, own["bend"])
             bend = _clip(rng.gauss(0, 0.1 * own["bend"]), -0.19 * wide, 0.19 * wide) / care if dist >= SHORT_MOVE else rng.gauss(0, 0.02)
-            skew = (rng.uniform(0.84, 1.04) if fixes else rng.uniform(0.72, 0.88)) * own["skew"]
+            skew = (rng.uniform(0.86, 1.06) if fixes else rng.uniform(0.72, 0.88)) * own["skew"]
             if len(ends) > 1:
                 # Arc towards the side from which the correction continues, not away from it.
                 swing = _turn(math.atan2(y1 - by, x1 - bx), math.atan2(by - ay, bx - ax))
                 if abs(swing) < math.pi / 2 and bend * swing > 0:
                     bend = -bend
         else:
-            # Some moves pause briefly beside the target before nudging in; most blend from the braking arc.
+            # Keep brief distributed pauses beside the target on ~42% of moves; blend the rest from the braking arc.
             if i == 1:
-                a = t + rng.uniform(0.01, 0.16) if (fixes and rng.random() < 0.32) else t - rng.uniform(0.12, 0.22) * dur0
-                d = (0.088 + 0.026 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.82, 1.22)
+                a = t + rng.uniform(0.01, 0.16) if (fixes and rng.random() < 0.42) else t - rng.uniform(0.10, 0.22) * dur0
+                d = (0.085 + 0.024 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.82, 1.22)
             else:
                 a = t + rng.uniform(-0.04, 0.03)
-                d = (0.075 + 0.018 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.82, 1.22)
+                d = (0.072 + 0.018 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.82, 1.22)
             b = a + d
             bend, skew = _clip(rng.gauss(0, 0.08), -0.16, 0.16), rng.uniform(0.75, 1.0)
         legs.append((a * scale, b * scale, bx - ax, by - ay, bend, skew, rng.uniform(0.75, 1.35)))

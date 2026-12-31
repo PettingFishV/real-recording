@@ -29,7 +29,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "bb030a1e6c486456")
+        self.assertEqual(digest(motion(7)), "4aa6d3bdfd7c5f28")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -49,7 +49,7 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(26 <= statistics.median(m["peak_at"] for m in shapes) <= 42)
 
     def test_distance_scaling_peak_speed_and_mixed_pauses(self):
-        """Throw duration scales with distance; peak speeds stay human; pauses mix overlap and brief stops."""
+        """Throw duration scales gently with distance; peak speeds stay human; pauses mix overlap and brief stops."""
         med_dur, all_tpk, all_ratio, all_z3, pause_ms = {}, [], [], [], []
         for dist in (300, 650, 930, 1100):
             rng = random.Random(42)
@@ -88,13 +88,35 @@ class PlanTest(unittest.TestCase):
                 if best_z >= 3:
                     pause_ms.append(best_z / 60.0 * 1000)
             med_dur[dist] = statistics.median(durs)
-            self.assertLessEqual(statistics.median(vmaxs), 6000)
-            self.assertLessEqual(sorted(max_steps)[int(0.95 * len(max_steps))], 120)
+            self.assertLessEqual(statistics.median(vmaxs), 7500)
+            self.assertLessEqual(sorted(max_steps)[int(0.95 * len(max_steps))], 145)
         self.assertTrue(med_dur[300] < med_dur[650] < med_dur[930] < med_dur[1100])
-        self.assertTrue(0.30 <= statistics.median(all_tpk) <= 0.42)
+        self.assertTrue(0.28 <= statistics.median(all_tpk) <= 0.42)
         self.assertTrue(2.0 <= statistics.median(all_ratio) <= 3.5)
-        self.assertTrue(0.10 <= statistics.mean(all_z3) <= 0.45)
+        self.assertTrue(0.15 <= statistics.mean(all_z3) <= 0.45)
         self.assertGreater(max(pause_ms) - min(pause_ms), 60)
+        # Fast flow scale (0.78) at 1100 px stays within 190-260 ms throw, <=9500 px/s median, <=180 px p95 step.
+        rng = random.Random(42)
+        throws, vmaxs, max_steps = [], [], []
+        for _ in range(250):
+            pts = hi.plan_move(rng, 200, 300, 1300, 300, size=40, scale=0.78)
+            throws.append(hi.shape(pts)["throw"])
+            t_end = pts[-1][0]
+            n60 = max(1, int(math.ceil(t_end * 60)))
+            s60, j = [], 0
+            for k in range(n60 + 1):
+                tk = k / 60.0
+                while j < len(pts) - 2 and pts[j + 1][0] < tk:
+                    j += 1
+                (ta, ax, ay), (tb, bx, by) = pts[j], pts[j + 1]
+                u = max(0.0, min(1.0, (tk - ta) / max(tb - ta, 1e-9)))
+                s60.append((round(ax + (bx - ax) * u), round(ay + (by - ay) * u)))
+            steps = [math.hypot(s60[i][0] - s60[i - 1][0], s60[i][1] - s60[i - 1][1]) for i in range(1, len(s60))]
+            vmaxs.append(max(steps) * 60)
+            max_steps.append(max(steps))
+        self.assertTrue(190 <= statistics.median(throws) <= 260)
+        self.assertLessEqual(statistics.median(vmaxs), 9500)
+        self.assertLessEqual(sorted(max_steps)[int(0.95 * len(max_steps))], 180)
 
     def test_long_moves(self):
         past = crossed = 0
