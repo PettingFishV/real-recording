@@ -19,8 +19,53 @@ RUN /usr/bin/python3 -m venv /opt/real-recording \
       playwright==1.66.0 python-xlib==0.33 numpy==2.5.5 opencv-python-headless==5.1.0.95 av==19.1.0
 RUN useradd --create-home viewer && mkdir -p /work && chown viewer /work
 COPY --from=pace /pace.so /opt/real-recording/pace.so
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tint2 \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends lxpanel xterm adwaita-icon-theme \
  && rm -rf /var/lib/apt/lists/*
+COPY <<'PANEL' /etc/xdg/lxpanel/realrec/panels/panel
+Global {
+    edge=bottom
+    widthtype=percent
+    width=100
+    height=30
+    iconsize=22
+    usefontcolor=1
+    fontcolor=#252525
+    usefontshadow=0
+}
+Plugin {
+    type=menu
+    Config {
+        image=/usr/share/icons/Adwaita/symbolic/places/start-here-symbolic.svg
+        system {
+        }
+    }
+}
+Plugin {
+    type=launchbar
+    Config {
+        Button {
+            id=chromium.desktop
+        }
+        Button {
+            id=debian-xterm.desktop
+            image=/usr/share/icons/Adwaita/symbolic/legacy/utilities-terminal-symbolic.svg
+        }
+    }
+}
+Plugin {
+    type=taskbar
+    expand=1
+    Config {
+        ShowAllDesks=0
+    }
+}
+Plugin {
+    type=tray
+}
+Plugin {
+    type=dclock
+}
+PANEL
 ENV XCURSOR_THEME=DMZ-White XCURSOR_SIZE=24 LANG=C.UTF-8
 WORKDIR /work
 ENTRYPOINT []

@@ -80,7 +80,7 @@ class WindowWatch(threading.Thread):
                 got = root.get_full_property(atom, X.AnyPropertyType)
                 for w in list(got.value)[1:] if got else ():
                     window = self.d.create_resource_object("window", w)
-                    if window.get_wm_class() == ("tint2", "Tint2"):
+                    if window.get_wm_class() in (("tint2", "Tint2"), ("panel", "lxpanel")):
                         continue
                     title = str(window.get_wm_name())
                     if title not in self.titles and not any(e in title for e in self.expected):

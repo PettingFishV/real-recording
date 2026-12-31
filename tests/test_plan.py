@@ -29,7 +29,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "7e8a5a4c4b81c019")
+        self.assertEqual(digest(motion(7)), "0f9c462cdecc0e65")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -40,31 +40,32 @@ class PlanTest(unittest.TestCase):
         for _ in range(600):
             plan = hi.plan_move(rng, 0, 0, rng.uniform(350, 700), 0)
             shapes.append(hi.shape(plan))
-            for a, b in zip(plan, plan[1:-1]):
-                self.assertAlmostEqual(b[0] - a[0], 1 / 120)
+            intervals = [b[0] - a[0] for a, b in zip(plan, plan[1:-1])]
+            self.assertTrue(all(0.0055 <= dt <= 0.0115 for dt in intervals))
+            self.assertGreater(statistics.pstdev(intervals), 0.0007)
+            speeds = [math.dist(a[1:], b[1:]) / (b[0] - a[0]) for a, b in zip(plan, plan[1:])]
+            floor = 0.15 * max(speeds)
+            last = max(i for i, speed in enumerate(speeds) if speed >= floor)
+            self.assertLess(plan[-1][0] - plan[last + 1][0], 4 / 60)
             changes = [b[0] for a, b in zip(plan, plan[1:])
                        if tuple(map(round, a[1:])) != tuple(map(round, b[1:]))]
             self.assertLess(max(b - a for a, b in zip(changes, changes[1:])), 0.1)
-        self.assertTrue(0.15 <= statistics.mean(m["corrections"] > 0 for m in shapes) <= 0.25)
+        self.assertLessEqual(statistics.mean(m["corrections"] > 0 for m in shapes), 0.1)
         self.assertTrue(30 <= statistics.median(m["peak_at"] for m in shapes) <= 40)
 
     def test_long_moves(self):
-        past = crossed = 0
-        correlations = []
+        past = 0
+        wide, narrow = [], []
         for seed in range(600):
             plan = hi.plan_move(random.Random(seed), 0, 100, 500, 100)
             self.assertEqual(plan[-1][1:], (500, 100))
             past += 502.9 <= max(x for _, x, y in plan) <= 514
-            ys = [y for _, x, y in plan]
-            crossed += min(ys) < 99 and max(ys) > 101
-            points = [p[1:] for p in plan[:-1:2]]
-            steps = [math.dist(a, b) for a, b in zip(points, points[1:])]
-            residual = [steps[i] - statistics.mean(steps[i - 2:i + 3]) for i in range(2, len(steps) - 2)]
-            correlations.append(statistics.correlation(residual[:-1], residual[1:]))
-        self.assertTrue(80 <= past <= 140)
-        self.assertTrue(45 <= crossed <= 190)
-        self.assertGreater(statistics.median(correlations), 0)
-        edge = hi.plan_move(random.Random(7), 0, 100, 500, 100, bounds=(0, 0, 503, 200))
+            for size, times in ((18, narrow), (130, wide)):
+                times.append(hi.plan_move(random.Random(seed), 100, 0, 100, 1100, size)[-1][0])
+        self.assertTrue(12 <= past <= 48)
+        self.assertTrue(0.35 <= statistics.median(wide) <= 0.65)
+        self.assertGreater(statistics.median(narrow) - statistics.median(wide), 0.15)
+        edge = hi.plan_move(random.Random(59), 0, 100, 500, 100, bounds=(0, 0, 503, 200))
         self.assertTrue(501.9 < max(x for _, x, y in edge) <= 502)
         self.assertEqual(edge[-1][1:], (500, 100))
 
@@ -80,10 +81,11 @@ class PlanTest(unittest.TestCase):
             hand.rng.seed(seed)
             self.assertEqual(narrow, ui.aim((10, 10, 130, 30)))
 
-    def test_press_on_last_pixels(self):
+    def test_settle_after_landing(self):
         hand = object.__new__(hi.Hand)
         hand.rng, hand.log, hand.t0 = random.Random(17), [], 0
         hand.speed, hand.mouse_habits, hand.strokes = hi.SPEEDS["fast"], hi.PLAIN, None
+        hand.bounds, hand.overshoots = None, 0
         hand.check = hand.release = lambda: None
         hand.put = lambda x, y: setattr(hand, "at", (round(x), round(y)))
         pressed, waits = [], []
@@ -94,22 +96,25 @@ class PlanTest(unittest.TestCase):
                 hand.at = (0, 0)
                 hand.click(600, 200)
                 self.assertEqual(hand.at, (600, 200))
-        self.assertTrue(0.2 <= statistics.mean(d > 0 for d in pressed) <= 0.3)
-        self.assertLessEqual(max(pressed), 2)
-        self.assertGreater(statistics.mean(0.05 <= t <= 0.15 for t in waits), 0.65)
-        self.assertGreater(statistics.mean(waits), statistics.median(waits))
+        self.assertEqual(max(pressed), 0)
+        self.assertTrue(all(0.07 <= t <= 0.26 for t in waits))
+        self.assertGreater(statistics.pstdev(waits), 0.035)
+        self.assertEqual(hand.overshoots, 2)
 
     def test_reading_drift(self):
         hand = mock.Mock(rng=random.Random(3), at=(20, 30), strokes=None)
         hand.now.return_value = 0
         ui = record.Ui(hand, mock.Mock(), mock.Mock(left=0, top=0), None)
-        ui.read(0.7, 0.7)
+        ui.read(0.59, 0.59)
         hand.follow.assert_not_called()
         for _ in range(200):
-            ui.read(0.9, 0.9)
+            ui.wait_until(lambda: True, settle=(0.6, 0.6))
         self.assertTrue(50 <= hand.follow.call_count <= 90)
         for call in hand.follow.call_args_list:
-            self.assertTrue(1 <= math.dist(call.args[0][-1][1:], hand.at) <= 3)
+            plan = call.args[0]
+            self.assertTrue(5 <= len(plan) <= 13)
+            self.assertTrue(1 <= math.dist(plan[-1][1:], hand.at) <= 3)
+            self.assertLess(max(math.dist(a[1:], b[1:]) for a, b in zip(plan, plan[1:])), 0.9)
         hand.follow.reset_mock()
         ui.page.evaluate.return_value = False
         for _ in range(30):
