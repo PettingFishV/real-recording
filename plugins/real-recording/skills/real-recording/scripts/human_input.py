@@ -115,7 +115,8 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
         past = rng.random() < 0.17
         if past:
             overshot = True
-            miss = _clip(miss * 0.5, 9, min(22, 0.035 * dist))  # cap overshoot so the return stays a small arc
+            cap = min(30, 0.045 * dist)
+            miss = _clip(miss * 0.5, min(14, cap), cap)  # cap overshoot so the return stays a small arc
             turn = math.atan2(dy, dx) + rng.choice((-1, 1)) * rng.uniform(0.24, 0.58)
         else:
             turn = math.atan2(dy, dx) + math.pi + _clip(rng.gauss(0, 0.35), -0.6, 0.6)
@@ -128,7 +129,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
         first *= 1.22 + 0.10 * far  # straight onto the target: the same throw with a longer brake
         if not loose and dist >= 250 and rng.random() < 0.23:
             overshot = True
-            miss = rng.triangular(8, 16, 11)
+            miss = min(rng.triangular(14, 28, 19), min(30, 0.045 * dist))
             turn = math.atan2(dy, dx) + rng.choice((-1, 1)) * rng.uniform(0.24, 0.58)
             px, py = x1 + miss * math.cos(turn), y1 + miss * math.sin(turn)
             if (px, py) != (x1, y1):
@@ -139,11 +140,15 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     ends.append((x1, y1))
     if bounds:
         hx0, hy0, hx1, hy1 = bounds[0], bounds[1], bounds[2] - 1, bounds[3] - 1
+        bx0 = max(hx0, min(hx0 + 10, x0, x1))
+        bx1 = min(hx1, max(hx1 - 16, x0, x1))
+        by0 = max(hy0, min(hy0 + 10, y0, y1))
+        by1 = min(hy1, max(hy1 - 26, y0, y1))
         kept = []
         for px, py in ends[:-1]:
-            if py > hy1 - 1 and y1 < hy1 - 1:
-                py = 2 * y1 - py  # reflect off the bottom edge instead of sitting on y = hy1
-            kept.append((_clip(px, hx0, hx1), _clip(py, hy0, hy1)))
+            if py > by1 and y1 < by1:
+                py = 2 * y1 - py  # reflect off the bottom margin instead of sitting on y = by1
+            kept.append((_clip(px, bx0, bx1), _clip(py, by0, by1)))
         ends = kept + [ends[-1]]
     ax, ay, dur0, prev_d, bend0 = x0, y0, first, first, 0.0
     for i, (bx, by) in enumerate(ends):
@@ -175,7 +180,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             # Overshoots blend in a smooth U/J arc; corrective legs overlap deeply without an in-flight dead stop.
             if i == 1:
                 if overshot:
-                    a = t - rng.uniform(0.24, 0.34) * dur0
+                    a = t - rng.uniform(0.08, 0.16) * dur0
                     d = (0.112 + 0.024 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.85, 1.18)
                 else:
                     blend = min(1.0, own["hit"] ** 0.5)
@@ -201,15 +206,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     s2_blend = 1.0 if dist >= 250 and care == 1 and not loose else 0.05
     if not bounds:
         return _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0, s2_blend)
-    # Keep the full sampled curve inside bounds (~10 px margin on left/top/right when endpoints allow; 0 on bottom).
-    hx0, hy0, hx1, hy1 = bounds[0], bounds[1], bounds[2] - 1, bounds[3] - 1
-    pts_x = [x0, *(p[0] for p in ends)]
-    pts_y = [y0, *(p[1] for p in ends)]
-    bx0 = max(hx0, min(hx0 + 10, min(pts_x)))
-    bx1 = min(hx1, max(hx1 - 10, max(pts_x)))
-    by0 = max(hy0, min(hy0 + 10, min(pts_y)))
-    by1 = min(hy1, max(hy1, max(pts_y)))
-
+    # Keep the full sampled curve inside bounds (~10 px left/top, ~16 px right, ~26 px bottom when endpoints allow).
     def inside(pts):
         return all(bx0 <= px <= bx1 and by0 <= py <= by1 for _, px, py in pts)
 
@@ -549,6 +546,7 @@ class Hand:
     """Plays plans. Use as a context manager: it watches for input that is not ours and releases
     every key and button on the way out."""
     vk = VK
+    SUBSTEP = 0.0025  # max substep (s) for densifying moving segments
 
     def __init__(self, seed=None, speed=DEFAULT_SPEED, habits=None, strokes=None):
         """For the speed "me". habits: a checked profile (habits.py); a part it lacks is the preset's. strokes: a
@@ -685,8 +683,9 @@ class Hand:
                 pt, ox, oy = prev
                 dt = t - pt
                 span = math.hypot(px - ox, py - oy)
-                # Densify moving segments to <= ~2.5 ms substeps so emission jitter does not alias at 60 fps.
-                steps = min(max(1, math.ceil(dt / 0.0025)), max(1, math.ceil(span))) if dt > 0.0025 and span >= 1 else 1
+                # Densify moving segments to <= SUBSTEP so emission jitter does not alias at 60 fps.
+                sub = self.SUBSTEP
+                steps = min(max(1, math.ceil(dt / sub)), max(1, math.ceil(span))) if dt > sub and span >= 1 else 1
                 for k in range(1, steps + 1):
                     u = k / steps
                     tk, xk, yk = pt + dt * u, ox + (px - ox) * u, oy + (py - oy) * u

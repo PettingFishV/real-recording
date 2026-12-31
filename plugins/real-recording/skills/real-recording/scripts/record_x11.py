@@ -37,6 +37,7 @@ PACE_LIBRARY = "/opt/real-recording/pace.so"
 
 class X11Hand(hi.Hand):
     """The Hand with XTest behind it. Key codes are X key codes."""
+    SUBSTEP = 0.004  # 250 Hz on X11 reduces Xvfb lock contention
 
     def __enter__(self):
         self.d = display.Display()
@@ -381,7 +382,7 @@ class CursorWatch(threading.Thread):
     def run(self):
         while self.going:
             X11Hand.snap(self.eye)
-            time.sleep(0.030)
+            time.sleep(0.10)
         self.eye.d.close()
 
     def stop(self):

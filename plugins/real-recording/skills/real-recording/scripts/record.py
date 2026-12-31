@@ -320,8 +320,8 @@ class Ui:
         duration = hand.rng.uniform(lo, hi)
         end = hand.now() + duration
         if not hand.strokes:
-            if duration >= 0.30 and hand.at and self.page and hand.rng.random() < 0.70:
-                hand.wait(0.22 * duration, 0.45 * duration)
+            if duration >= 0.70 and hand.at and self.page and hand.rng.random() < 0.32:
+                hand.wait(0.10 * duration, 0.28 * duration)
                 plan = self._drift_plan(1, 25)
                 if plan and self.same_place(plan):
                     hand.follow(plan)

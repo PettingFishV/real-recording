@@ -1,5 +1,6 @@
 """Same seed, same plan: a changed hash means a changed look, which needs somebody's eye, not a new hash."""
 import hashlib
+import importlib.util
 import json
 import math
 import random
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/real-recording/skills/real-recording/scripts"))
@@ -30,7 +32,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "845a27655be88604")
+        self.assertEqual(digest(motion(7)), "11357a153cde1b9c")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -278,6 +280,85 @@ class PlanTest(unittest.TestCase):
         max_dev = max(max(abs(y - 300) for _, _, y in hi.plan_move(random.Random(s), 200, 300, 1100, 300, loose=True)) for s in range(200))
         self.assertLessEqual(max_dev, 90)
 
+    def test_bounds_edge_margins(self):
+        """Sampled curves keep 26 px bottom, 16 px right, and 10 px left/top safe margins when endpoints allow."""
+        bounds = (0, 0, 1920, 1080)
+        hx0, hy0, hx1, hy1 = 0, 0, 1919, 1079
+        cases = (
+            (1491, 935, 530, 1039),
+            (200, 1030, 1700, 1040),
+            (1880, 200, 1890, 900),
+            (20, 200, 25, 900),
+            (200, 20, 1700, 25),
+            (1600, 1030, 1890, 1040),
+        )
+        for x0, y0, x1, y1 in cases:
+            rng = random.Random(2027)
+            for _ in range(500):
+                pts = hi.plan_move(rng, x0, y0, x1, y1, size=40, scale=0.78, bounds=bounds)
+                for _, px, py in pts:
+                    self.assertGreaterEqual(px, hx0 + 10 - 1e-6)
+                    self.assertLessEqual(px, hx1 - 16 + 1e-6)
+                    self.assertGreaterEqual(py, hy0 + 10 - 1e-6)
+                    self.assertLessEqual(py, hy1 - 26 + 1e-6)
+
+    def test_overshoot_survival_without_dead_stops(self):
+        """Overshoot branches survive past the target (>5 px) at >=90% without dead stops or bimodal dips."""
+        bounds = (0, 0, 1920, 1080)
+        orig_sample = hi._sample_legs
+        flagged = [False]
+
+        def spy(x0, y0, x1, y1, legs, *a, **kw):
+            if len(legs) > 1 and (x0 + legs[0][2]) > x1 + 1e-6:
+                flagged[0] = True
+            return orig_sample(x0, y0, x1, y1, legs, *a, **kw)
+
+        ov_total = ov_surv5 = all_ov5 = ov_z2 = ov_bimodal = 0
+        with mock.patch.object(hi, "_sample_legs", spy):
+            for dist in (400, 650, 900, 1150):
+                for s in range(200):
+                    flagged[0] = False
+                    pts = hi.plan_move(random.Random(50000 + dist * 100 + s), 200, 300, 200 + dist, 300,
+                                       size=40, scale=0.78, bounds=bounds)
+                    ov = max(p[1] - (200 + dist) for p in pts)
+                    if ov > 5.0:
+                        all_ov5 += 1
+                    if flagged[0]:
+                        ov_total += 1
+                        if ov > 5.0:
+                            ov_surv5 += 1
+                        t_end = pts[-1][0]
+                        n60 = max(1, int(math.ceil(t_end * 60)))
+                        s60, j = [], 0
+                        for k in range(n60 + 1):
+                            tk = k / 60.0
+                            while j < len(pts) - 2 and pts[j + 1][0] < tk:
+                                j += 1
+                            (ta, ax, ay), (tb, bx, by) = pts[j], pts[j + 1]
+                            u = max(0.0, min(1.0, (tk - ta) / max(tb - ta, 1e-9)))
+                            s60.append((round(ax + (bx - ax) * u), round(ay + (by - ay) * u)))
+                        steps = [math.hypot(s60[i][0] - s60[i - 1][0], s60[i][1] - s60[i - 1][1]) for i in range(1, len(s60))]
+                        nz = [i for i, v in enumerate(steps) if v > 0]
+                        steps = steps[nz[0]:nz[-1] + 1]
+                        pk = max(range(len(steps)), key=steps.__getitem__)
+                        best_z = cur_z = 0
+                        for v in steps:
+                            cur_z = cur_z + 1 if v == 0 else 0
+                            best_z = max(best_z, cur_z)
+                        if best_z >= 2:
+                            ov_z2 += 1
+                        v_pk, min_v = steps[pk], steps[pk]
+                        for v in steps[pk + 1:]:
+                            min_v = min(min_v, v)
+                            if min_v < 0.40 * v_pk and v >= 0.40 * v_pk:
+                                ov_bimodal += 1
+                                break
+        self.assertGreater(ov_total, 80)
+        self.assertGreaterEqual(ov_surv5 / ov_total, 0.90)
+        self.assertTrue(0.08 <= all_ov5 / 800 <= 0.25)
+        self.assertEqual(ov_z2, 0)
+        self.assertEqual(ov_bimodal, 0)
+
     def test_long_move_minimum_arc(self):
         """Long non-drag, non-loose moves keep a natural minimum sideways arc; short/loose/drag stay exempt."""
         for dist in (300, 650, 930):
@@ -295,25 +376,70 @@ class PlanTest(unittest.TestCase):
             self.assertLess(min(devs) / dist, 0.01)
 
     def test_follow_subdivides_and_preserves_press_at(self):
-        """Hand.follow densifies moving segments to <= ~2.5 ms and preserves press_at and late logging."""
+        """Hand.follow densifies to Hand.SUBSTEP (0.0025 Windows, 0.004 X11) and preserves press_at and late."""
+        self.assertEqual(hi.Hand.SUBSTEP, 0.0025)
         plan = hi.plan_move(random.Random(7), 100, 200, 1000, 200, size=40, scale=0.78)
         press_at = len(plan) - 3
-        hand = object.__new__(hi.Hand)
-        hand.log, hand.t0, hand.at = [], 0.0, None
-        hand.check = lambda: None
-        sleeps, pressed = [], []
-        hand.put = lambda x, y: setattr(hand, "at", (round(x), round(y)))
-        hand.press = lambda: pressed.append((sleeps[-1], hand.at))
-        with mock.patch.object(hi, "_sleep_until", lambda t: sleeps.append(t)), \
-                mock.patch.object(hi.time, "perf_counter", lambda: 0.0):
-            hand.follow(plan, press_at=press_at)
+
+        def run_follow(cls):
+            hand = object.__new__(cls)
+            hand.log, hand.t0, hand.at = [], 0.0, None
+            hand.check = lambda: None
+            sleeps, pressed = [], []
+            hand.put = lambda x, y: setattr(hand, "at", (round(x), round(y)))
+            hand.press = lambda: pressed.append((sleeps[-1], hand.at))
+            with mock.patch.object(hi, "_sleep_until", lambda t: sleeps.append(t)), \
+                    mock.patch.object(hi.time, "perf_counter", lambda: 0.0):
+                hand.follow(plan, press_at=press_at)
+            return sleeps, pressed, hand.log
+
+        sleeps, pressed, log = run_follow(hi.Hand)
         self.assertGreater(len(sleeps), len(plan) * 2)
         gaps = [b - a for a, b in zip(sleeps, sleeps[1:]) if b > a]
         self.assertLessEqual(max(gaps), 0.0085)
         self.assertEqual(len(pressed), 1)
         self.assertAlmostEqual(pressed[0][0], plan[press_at][0], places=6)
         self.assertEqual(pressed[0][1], (round(plan[press_at][1]), round(plan[press_at][2])))
-        self.assertIn("late", hand.log[0])
+        self.assertIn("late", log[0])
+
+        stubs = {}
+        if "Xlib" not in sys.modules and not importlib.util.find_spec("Xlib"):
+            for name in ("Xlib", "Xlib.ext", "Xlib.protocol"):
+                stubs[name] = mock.MagicMock()
+        if "numpy" not in sys.modules and not importlib.util.find_spec("numpy"):
+            stubs["numpy"] = mock.MagicMock()
+        with mock.patch.dict(sys.modules, stubs):
+            had_mod = "record_x11" in sys.modules
+            prev_mod = sys.modules.pop("record_x11", None)
+            try:
+                import record_x11 as rx
+                self.assertEqual(rx.X11Hand.SUBSTEP, 0.004)
+                x_sleeps, x_pressed, x_log = run_follow(rx.X11Hand)
+                self.assertGreater(len(x_sleeps), len(plan))
+                self.assertLess(len(x_sleeps), len(sleeps))
+                self.assertEqual(len(x_pressed), 1)
+                self.assertAlmostEqual(x_pressed[0][0], plan[press_at][0], places=6)
+                self.assertIn("late", x_log[0])
+
+                # CursorWatch polls at 0.10 s instead of 0.030 s to cut Xvfb lock contention.
+                watch = object.__new__(rx.CursorWatch)
+                watch.going = True
+                watch.eye = SimpleNamespace(d=mock.Mock(), cursors={})
+                waits = []
+
+                def fake_sleep(dt):
+                    waits.append(dt)
+                    watch.going = False
+
+                with mock.patch.object(rx.X11Hand, "snap"), mock.patch.object(rx.time, "sleep", fake_sleep):
+                    watch.run()
+                self.assertEqual(waits, [0.10])
+            finally:
+                if stubs:
+                    if had_mod:
+                        sys.modules["record_x11"] = prev_mod
+                    else:
+                        sys.modules.pop("record_x11", None)
 
     def test_long_moves(self):
         past = crossed = 0
@@ -371,11 +497,18 @@ class PlanTest(unittest.TestCase):
         hand = mock.Mock(rng=random.Random(3), at=(20, 30), strokes=None)
         hand.now.return_value = 0
         ui = record.Ui(hand, mock.Mock(), mock.Mock(left=0, top=0), None)
-        ui.read(0.25, 0.25)
+        for _ in range(30):
+            ui.read(0.65, 0.65)
         hand.follow.assert_not_called()
-        for _ in range(200):
-            ui.read(0.35, 0.35)
-        self.assertTrue(115 <= hand.follow.call_count <= 165)
+        hand.wait.reset_mock()
+        for _ in range(400):
+            ui.read(0.80, 0.80)
+        self.assertTrue(95 <= hand.follow.call_count <= 165)
+        pre_waits = [c.args for c in hand.wait.call_args_list if len(c.args) == 2]
+        self.assertEqual(len(pre_waits), hand.follow.call_count)
+        for lo_w, hi_w in pre_waits:
+            self.assertAlmostEqual(lo_w, 0.10 * 0.80, places=6)
+            self.assertAlmostEqual(hi_w, 0.28 * 0.80, places=6)
         mono = collinear = 0
         dt_ratios = []
         for call in hand.follow.call_args_list:
