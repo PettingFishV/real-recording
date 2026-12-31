@@ -6,7 +6,6 @@ Same flow files, planners and output as record.py. Nobody else uses the display,
 wait and no input guard. --serve starts the app first and waits until the flow's URL answers.
 Needs Xvfb, openbox, ffmpeg, chromium, xclip, node, a cursor theme; Python: playwright, python-xlib, numpy.
 """
-import hashlib
 import json
 import os
 import shutil
@@ -226,12 +225,9 @@ def browser_profile(home, flow=None):
     (pad / "notes.html").write_text('<textarea autofocus rows="12" cols="36"></textarea><script src="notes.js"></script>')
     (pad / "notes.js").write_text('const pad = document.querySelector("textarea"); pad.value = localStorage.note || ""; '
                                   'pad.oninput = () => localStorage.note = pad.value;')
-    # Chromium names unpacked extensions after the first 128 bits of the path hash.
-    ident = hashlib.sha256(os.fsencode(pad)).hexdigest()[:32].translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
     bookmarks = getattr(flow, "BOOKMARKS", (("Calendar", "https://calendar.google.com/"), ("Drive", "https://drive.google.com/"),
                                             ("GitHub", "https://github.com/"), ("Docs", "https://docs.google.com/")))
-    prefs = {"bookmark_bar": {"show_on_all_tabs": bool(bookmarks)}, "extensions": {"pinned_extensions": [ident]},
-             "profile": {"avatar_index": 14}}
+    prefs = {"bookmark_bar": {"show_on_all_tabs": bool(bookmarks)}, "extensions": {"pinned_extensions": []}}
     (profile / "Preferences").write_text(json.dumps(prefs))
     roots = {k: {"type": "folder", "name": k, "id": str(i), "children": []}
              for i, k in enumerate(("bookmark_bar", "other", "synced"), 1)}

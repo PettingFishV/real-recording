@@ -68,7 +68,7 @@ def _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, wobble=1.0, s2_bl
         for a, b, lx, ly, bend, skew, apex in legs:
             u = _clip((t - a) / (b - a), 0, 1)
             envelope = math.sin(math.pi * u) ** 2
-            s = _ease((u + 0.006 * wobble * envelope * math.sin(waves * u + phase)) ** skew)
+            s = _ease((u + 0.0015 * wobble * envelope * math.sin(waves * u + phase)) ** skew)
             off = bend * math.sin(math.pi * s ** apex) + 0.002 * wobble * envelope * math.sin(waves * u + side)
             if s2 and a == 0:
                 off = s2_blend * off + s2 * wobble * envelope * math.sin(math.tau * s)
@@ -106,6 +106,8 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     else:
         most = 0.90 - 0.10 * small
         fixes = 1 if draw < (most if own["two"] == 1 else 1 - _odds(1 - most, own["two"])) else 2
+        if size >= 36:
+            fixes = min(fixes, 1)  # large targets do not need a second corrective leg
     ends, legs, t, overshot = [], [], 0.0, False
     if fixes:
         # The miss scatters around the target and grows with distance; most throws fall short.
@@ -143,7 +145,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
                 py = 2 * y1 - py  # reflect off the bottom edge instead of sitting on y = hy1
             kept.append((_clip(px, hx0, hx1), _clip(py, hy0, hy1)))
         ends = kept + [ends[-1]]
-    ax, ay, dur0, bend0 = x0, y0, first, 0.0
+    ax, ay, dur0, prev_d, bend0 = x0, y0, first, first, 0.0
     for i, (bx, by) in enumerate(ends):
         span = math.hypot(bx - ax, by - ay)
         if i == 0:
@@ -170,7 +172,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
                     bend = -bend
             bend0 = bend
         else:
-            # Overshoots blend in a smooth U/J arc; undershoots overlap deeply into a soft shoulder without an in-flight dead stop.
+            # Overshoots blend in a smooth U/J arc; corrective legs overlap deeply without an in-flight dead stop.
             if i == 1:
                 if overshot:
                     a = t - rng.uniform(0.24, 0.34) * dur0
@@ -180,7 +182,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
                     a = t - rng.uniform(0.24, 0.42) * dur0 * blend
                     d = (0.085 + 0.024 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.76, 1.30)
             else:
-                a = t + rng.uniform(-0.01, 0.065)
+                a = t - rng.uniform(0.18, 0.34) * prev_d
                 d = (0.072 + 0.018 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.82, 1.22)
             b = a + d
             if i == 1 and overshot:
@@ -191,10 +193,10 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
                 bend = _clip(rng.gauss(0, 0.08), -0.16, 0.16)
                 skew = rng.uniform(0.68, 1.0)
         legs.append([a * scale, b * scale, bx - ax, by - ay, bend, skew, rng.uniform(0.75, 1.35)])
-        ax, ay, t = bx, by, b
+        ax, ay, t, prev_d = bx, by, b, b - a
     # Small, correlated changes of pace and direction vanish at both ends.
     phase, side = rng.uniform(0, math.tau), rng.uniform(0, math.tau)
-    waves = rng.uniform(3.5, 5.5) * math.tau
+    waves = rng.uniform(0.9, 1.8) * math.tau
     s2 = rng.choice((-1, 1)) * rng.uniform(2, 6) / dist if dist >= SHORT_MOVE and rng.random() < 0.2 else 0
     s2_blend = 1.0 if dist >= 250 and care == 1 and not loose else 0.05
     if not bounds:
@@ -537,8 +539,10 @@ def cursor():
 
 
 def _sleep_until(t):
-    while (left := t - time.perf_counter()) > 0:
-        time.sleep(left if left < 0.002 else left - 0.001)
+    while (left := t - time.perf_counter()) > 0.003:
+        time.sleep(left - 0.002)
+    while time.perf_counter() < t:
+        pass
 
 
 class Hand:

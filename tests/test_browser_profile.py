@@ -29,6 +29,8 @@ class ProfileTest(unittest.TestCase):
                 profile = Path(app.profile) / "Default"
                 prefs = json.loads((profile / "Preferences").read_text())
                 self.assertEqual(prefs["bookmark_bar"]["show_on_all_tabs"], bookmarks != [])
+                self.assertEqual(prefs["extensions"]["pinned_extensions"], [])
+                self.assertNotIn("profile", prefs)
                 items = json.loads((profile / "Bookmarks").read_text())["roots"]["bookmark_bar"]["children"]
                 if bookmarks is None:
                     self.assertEqual([i["name"] for i in items], ["Calendar", "Drive", "GitHub", "Docs"])
@@ -63,3 +65,36 @@ class ProfileTest(unittest.TestCase):
                 app.open(mock.Mock(d=mock.Mock()), Path(home))
                 cmds = [c.args[0] for c in run.call_args_list]
                 self.assertEqual("tint2" in cmds, expect_panel)
+
+
+class ProfilePrefsTest(unittest.TestCase):
+    def test_browser_profile_unpinned_and_default_avatar(self):
+        fake_cv2 = SimpleNamespace(imencode=lambda ext, img: (True, SimpleNamespace(tobytes=lambda: b"PNG")))
+        stubs = {}
+        if "Xlib" not in sys.modules and not importlib.util.find_spec("Xlib"):
+            for name in ("Xlib", "Xlib.ext", "Xlib.protocol"):
+                stubs[name] = mock.MagicMock()
+        if "cv2" not in sys.modules and not importlib.util.find_spec("cv2"):
+            stubs["cv2"] = fake_cv2
+        if "numpy" not in sys.modules and not importlib.util.find_spec("numpy"):
+            stubs["numpy"] = mock.MagicMock()
+        with mock.patch.dict(sys.modules, stubs):
+            had_mod = "record_x11" in sys.modules
+            prev_mod = sys.modules.pop("record_x11", None)
+            try:
+                import record_x11 as x
+                with tempfile.TemporaryDirectory() as home:
+                    pad = x.browser_profile(home, SimpleNamespace(BOOKMARKS=[("Docs", "http://localhost:8000/docs")]))
+                    prefs = json.loads((Path(home) / "Default" / "Preferences").read_text())
+                    self.assertEqual(prefs["bookmark_bar"]["show_on_all_tabs"], True)
+                    self.assertEqual(prefs["extensions"]["pinned_extensions"], [])
+                    self.assertNotIn("avatar_index", prefs.get("profile", {}))
+                    self.assertTrue((pad / "manifest.json").exists())
+                    items = json.loads((Path(home) / "Default" / "Bookmarks").read_text())["roots"]["bookmark_bar"]["children"]
+                    self.assertEqual([(i["name"], i["url"]) for i in items], [("Docs", "http://localhost:8000/docs")])
+            finally:
+                if stubs:
+                    if had_mod:
+                        sys.modules["record_x11"] = prev_mod
+                    else:
+                        sys.modules.pop("record_x11", None)

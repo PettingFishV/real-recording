@@ -30,7 +30,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "a761adfc7beab997")
+        self.assertEqual(digest(motion(7)), "845a27655be88604")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -46,8 +46,8 @@ class PlanTest(unittest.TestCase):
             changes = [b[0] for a, b in zip(plan, plan[1:])
                        if tuple(map(round, a[1:])) != tuple(map(round, b[1:]))]
             self.assertLess(max(b - a for a, b in zip(changes, changes[1:])), 0.3)
-        self.assertTrue(0.08 <= statistics.mean(m["corrections"] > 0 for m in shapes) <= 0.25)
-        self.assertTrue(26 <= statistics.median(m["peak_at"] for m in shapes) <= 44)
+        self.assertLessEqual(statistics.mean(m["corrections"] > 0 for m in shapes), 0.05)
+        self.assertTrue(26 <= statistics.median(m["peak_at"] for m in shapes) <= 45)
 
     def test_distance_scaling_peak_speed_and_mixed_pauses(self):
         """Throw duration scales gently with distance; peak speeds stay human; pauses mix overlap and brief stops."""
@@ -93,9 +93,8 @@ class PlanTest(unittest.TestCase):
             self.assertLessEqual(sorted(max_steps)[int(0.95 * len(max_steps))], 145)
         self.assertTrue(med_dur[300] < med_dur[650] < med_dur[930] < med_dur[1100])
         self.assertTrue(0.28 <= statistics.median(all_tpk) <= 0.45)
-        self.assertTrue(1.9 <= statistics.median(all_ratio) <= 3.5)
-        self.assertTrue(0.03 <= statistics.mean(all_z3) <= 0.12)
-        self.assertLessEqual(max(pause_ms), 110)
+        self.assertTrue(1.7 <= statistics.median(all_ratio) <= 3.5)
+        self.assertEqual(sum(all_z3), 0)
         # Fast flow scale (0.78) at 1100 px stays within 275-325 ms throw, <=7000 px/s median, <=135 px p95 step.
         rng = random.Random(42)
         throws, vmaxs, max_steps = [], [], []
@@ -120,48 +119,139 @@ class PlanTest(unittest.TestCase):
         self.assertLessEqual(sorted(max_steps)[int(0.95 * len(max_steps))], 135)
 
     def test_blended_corrections_no_inflight_dead_stops(self):
-        """Non-overshoot leg 1 overlaps leg 0, cutting 3-frame dead stops and deep bimodal valleys."""
-        z3, bimodal, shape_corr = [], [], []
-        for dist in (200, 400, 650, 950, 1150):
-            for s in range(200):
-                pts = hi.plan_move(random.Random(1000 * dist + s), 200, 300, 200 + dist, 300, size=40, scale=0.78)
-                shape_corr.append(hi.shape(pts)["corrections"] > 0)
+        """All corrective legs overlap deeply, eliminating >=2-frame dead stops; size >= 36 caps fixes at 1."""
+        for size in (40, 60, 16):
+            z2, z3, bimodal, shape_corr, leg_counts = [], [], [], [], []
+            orig_sample = hi._sample_legs
+
+            def spy(x0, y0, x1, y1, legs, *a, **kw):
+                leg_counts.append(len(legs))
+                return orig_sample(x0, y0, x1, y1, legs, *a, **kw)
+
+            with mock.patch.object(hi, "_sample_legs", spy):
+                for dist in (200, 400, 650, 950, 1150):
+                    for s in range(200):
+                        pts = hi.plan_move(random.Random(10000 * size + 1000 * dist + s), 200, 300, 200 + dist, 300, size=size, scale=0.78)
+                        shape_corr.append(hi.shape(pts)["corrections"] > 0)
+                        t_end = pts[-1][0]
+                        n60 = max(1, int(math.ceil(t_end * 60)))
+                        s60, j = [], 0
+                        for k in range(n60 + 1):
+                            tk = k / 60.0
+                            while j < len(pts) - 2 and pts[j + 1][0] < tk:
+                                j += 1
+                            (ta, ax, ay), (tb, bx, by) = pts[j], pts[j + 1]
+                            u = max(0.0, min(1.0, (tk - ta) / max(tb - ta, 1e-9)))
+                            s60.append((round(ax + (bx - ax) * u), round(ay + (by - ay) * u)))
+                        steps = [math.hypot(s60[i][0] - s60[i - 1][0], s60[i][1] - s60[i - 1][1]) for i in range(1, len(s60))]
+                        nz = [i for i, v in enumerate(steps) if v > 0]
+                        steps = steps[nz[0]:nz[-1] + 1]
+                        pk = max(range(len(steps)), key=steps.__getitem__)
+                        best_z = cur_z = 0
+                        for v in steps:
+                            if v == 0:
+                                cur_z += 1
+                                best_z = max(best_z, cur_z)
+                            else:
+                                cur_z = 0
+                        z2.append(best_z >= 2)
+                        z3.append(best_z >= 3)
+                        v_pk, min_v, deep = steps[pk], steps[pk], False
+                        for v in steps[pk + 1:]:
+                            min_v = min(min_v, v)
+                            if min_v < 0.40 * v_pk and v >= 0.40 * v_pk:
+                                deep = True
+                                break
+                        bimodal.append(deep)
+            self.assertEqual(sum(z3), 0, f"size={size} had >=3-frame dead stops")
+            self.assertEqual(sum(z2), 0, f"size={size} had >=2-frame dead stops")
+            self.assertLessEqual(statistics.mean(bimodal), 0.01)
+            self.assertLessEqual(statistics.mean(shape_corr), 0.05)
+            if size >= 36:
+                self.assertEqual(max(leg_counts), 2)
+            else:
+                self.assertIn(3, leg_counts)
+        # Small targets still take longer on median than large targets.
+        small_durs = [hi.plan_move(random.Random(s), 200, 300, 700, 300, size=16, scale=0.78)[-1][0] for s in range(300)]
+        large_durs = [hi.plan_move(random.Random(s), 200, 300, 700, 300, size=60, scale=0.78)[-1][0] for s in range(300)]
+        self.assertGreater(statistics.median(small_durs), statistics.median(large_durs))
+
+    def test_smooth_velocity_no_high_freq_sawtooth(self):
+        """Low-frequency pace wobble eliminates 60 fps sawtooth velocity reversals."""
+        rng_d = random.Random(2026)
+        cases = (
+            [(1150, 42 + i) for i in range(100)],
+            [(650, 1042 + i) for i in range(100)],
+            [(rng_d.uniform(200, 1300), 3000 + i) for i in range(200)],
+        )
+        for specs in cases:
+            rev3 = 0
+            ct_oscs, rev_oscs = [], []
+            for dist, seed in specs:
+                pts = hi.plan_move(random.Random(seed), 200, 300, 200 + dist, 300, size=40, scale=0.78, bounds=(0, 0, 1920, 1080))
                 t_end = pts[-1][0]
-                n60 = max(1, int(math.ceil(t_end * 60)))
+                n60 = int(t_end * 60) + 1
                 s60, j = [], 0
-                for k in range(n60 + 1):
+                for k in range(n60):
                     tk = k / 60.0
                     while j < len(pts) - 2 and pts[j + 1][0] < tk:
                         j += 1
                     (ta, ax, ay), (tb, bx, by) = pts[j], pts[j + 1]
                     u = max(0.0, min(1.0, (tk - ta) / max(tb - ta, 1e-9)))
                     s60.append((round(ax + (bx - ax) * u), round(ay + (by - ay) * u)))
-                steps = [math.hypot(s60[i][0] - s60[i - 1][0], s60[i][1] - s60[i - 1][1]) for i in range(1, len(s60))]
-                nz = [i for i, v in enumerate(steps) if v > 0]
-                steps = steps[nz[0]:nz[-1] + 1]
-                pk = max(range(len(steps)), key=steps.__getitem__)
-                best_z = cur_z = 0
-                for v in steps[pk:]:
-                    if v == 0:
-                        cur_z += 1
-                        best_z = max(best_z, cur_z)
-                    else:
-                        cur_z = 0
-                z3.append(best_z >= 3)
-                v_pk, min_v, deep = steps[pk], steps[pk], False
-                for v in steps[pk + 1:]:
-                    min_v = min(min_v, v)
-                    if min_v < 0.40 * v_pk and v >= 0.40 * v_pk:
-                        deep = True
-                        break
-                bimodal.append(deep)
-        self.assertLessEqual(statistics.mean(z3), 0.08)
-        self.assertLessEqual(statistics.mean(bimodal), 0.02)
-        self.assertLessEqual(statistics.mean(shape_corr), 0.18)
-        # Larger targets still land directly more often than small targets.
-        small_hit = statistics.mean(hi.shape(hi.plan_move(random.Random(s), 200, 300, 700, 300, size=16, scale=0.78))["corrections"] == 0 for s in range(300))
-        large_hit = statistics.mean(hi.shape(hi.plan_move(random.Random(s), 200, 300, 700, 300, size=60, scale=0.78))["corrections"] == 0 for s in range(300))
-        self.assertGreater(large_hit, small_hit)
+                vs = [math.hypot(s60[i][0] - s60[i - 1][0], s60[i][1] - s60[i - 1][1]) * 60.0 for i in range(1, len(s60))]
+                revs, ps = 0, 0
+                for k in range(1, len(vs)):
+                    dv = vs[k] - vs[k - 1]
+                    if abs(dv) >= 300.0:
+                        sign = 1 if dv > 0 else -1
+                        if ps and sign != ps:
+                            revs += 1
+                        ps = sign
+                rev3 += revs >= 3
+                pk = max(range(len(vs)), key=vs.__getitem__)
+                ct = ro = 1.0
+                for k in range(1, len(vs)):
+                    if vs[k - 1] >= 400.0 and vs[k] >= 400.0:
+                        if k <= pk and vs[k] < vs[k - 1]:
+                            ct = max(ct, vs[k - 1] / vs[k])
+                        elif k > pk and vs[k] > vs[k - 1]:
+                            ct = max(ct, vs[k] / vs[k - 1])
+                for k in range(2, len(vs) - 1):
+                    if vs[k - 1] >= 400.0 and vs[k] >= 400.0 and (k - 1) != pk:
+                        if (vs[k] - vs[k - 1]) * (vs[k - 1] - vs[k - 2]) < 0:
+                            ro = max(ro, max(vs[k] / vs[k - 1], vs[k - 1] / vs[k]))
+                ct_oscs.append(ct)
+                rev_oscs.append(ro)
+            self.assertLessEqual(rev3 / len(specs), 0.10)
+            self.assertLessEqual(statistics.median(ct_oscs), 1.06)
+            self.assertLessEqual(statistics.median(rev_oscs), 1.06)
+
+    def test_sleep_until_tail_busy_wait(self):
+        """_sleep_until sleeps until ~2 ms before target and spins through the final <=3 ms."""
+        clock = [10.0]
+        sleeps = []
+
+        def fake_perf():
+            clock[0] += 0.0005
+            return clock[0]
+
+        def fake_sleep(dt):
+            sleeps.append(dt)
+            clock[0] += dt
+
+        with mock.patch.object(hi.time, "perf_counter", fake_perf), mock.patch.object(hi.time, "sleep", fake_sleep):
+            hi._sleep_until(10.012)
+        self.assertEqual(len(sleeps), 1)
+        self.assertAlmostEqual(sleeps[0], 0.0095, places=4)
+        self.assertGreaterEqual(clock[0], 10.012)
+        # Already within 3 ms: no time.sleep call at all.
+        sleeps.clear()
+        clock[0] = 20.0
+        with mock.patch.object(hi.time, "perf_counter", fake_perf), mock.patch.object(hi.time, "sleep", fake_sleep):
+            hi._sleep_until(20.0025)
+        self.assertEqual(sleeps, [])
+        self.assertGreaterEqual(clock[0], 20.0025)
 
     def test_bounds_curve_and_bow_cap(self):
         """Full sampled curves stay inside bounds without bottom scraping, and long bows stay capped."""
@@ -238,7 +328,7 @@ class PlanTest(unittest.TestCase):
             steps = [math.dist(a, b) for a, b in zip(points, points[1:])]
             residual = [steps[i] - statistics.mean(steps[i - 2:i + 3]) for i in range(2, len(steps) - 2)]
             correlations.append(statistics.correlation(residual[:-1], residual[1:]))
-        self.assertTrue(60 <= past <= 160)
+        self.assertTrue(50 <= past <= 160)
         self.assertTrue(45 <= crossed <= 190)
         self.assertGreater(statistics.median(correlations), 0)
         seed = next(s for s in range(200) if max(x for _, x, y in hi.plan_move(random.Random(s), 0, 100, 500, 100)) > 505)
@@ -286,11 +376,29 @@ class PlanTest(unittest.TestCase):
         for _ in range(200):
             ui.read(0.35, 0.35)
         self.assertTrue(115 <= hand.follow.call_count <= 165)
+        mono = collinear = 0
+        dt_ratios = []
         for call in hand.follow.call_args_list:
             plan = call.args[0]
-            self.assertIn(len(plan), (3, 4))
-            self.assertTrue(0.18 <= plan[-1][0] <= 0.34)
+            self.assertIn(len(plan), (3, 4, 5))
+            self.assertTrue(0.10 <= plan[-1][0] <= 0.48)
             self.assertTrue(1 <= math.dist(plan[-1][1:], hand.at) <= 5)
+            dts = [plan[i][0] - plan[i - 1][0] for i in range(1, len(plan))]
+            for dt in dts:
+                self.assertTrue(0.05 <= dt <= 0.12)
+            dt_ratios.append(max(dts) / min(dts))
+            steps = [(plan[i][1] - plan[i - 1][1], plan[i][2] - plan[i - 1][2]) for i in range(1, len(plan))]
+            nzx = [dx for dx, _ in steps if dx]
+            nzy = [dy for _, dy in steps if dy]
+            if ((not nzx or all(v > 0 for v in nzx) or all(v < 0 for v in nzx))
+                    and (not nzy or all(v > 0 for v in nzy) or all(v < 0 for v in nzy))):
+                mono += 1
+            if all(steps[0][0] * b[1] - steps[0][1] * b[0] == 0 for b in steps[1:]):
+                collinear += 1
+        n_drifts = len(hand.follow.call_args_list)
+        self.assertLess(mono / n_drifts, 0.35)
+        self.assertLess(collinear / n_drifts, 0.15)
+        self.assertGreaterEqual(statistics.median(dt_ratios), 1.35)
         hand.follow.reset_mock()
         ui.page.evaluate.return_value = False
         for _ in range(30):

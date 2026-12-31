@@ -256,23 +256,63 @@ class Ui:
         self.hand.scroll(notches)
 
     def _drift_plan(self, lo_sq=1, hi_sq=25, anchor=None, max_radius=6):
-        """Short 2-3 step whole-pixel drift over 0.18-0.34 s."""
+        """Short 2-4 step random-walk drift with uneven intervals and occasional deflection or recoil."""
         hand = self.hand
+        rng = hand.rng
         x, y = hand.at
-        steps = [(a, b) for a in range(-5, 6) for b in range(-5, 6)
-                 if lo_sq <= a * a + b * b <= hi_sq
-                 and (anchor is None or (x + a - anchor[0]) ** 2 + (y + b - anchor[1]) ** 2 <= max_radius * max_radius)]
-        if not steps:
+        dirs = ((1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1))
+        turns = (-1, 1, -1, 1, -1, 1, -2, 2, -3, 3, 4, 0, 0)
+        r2 = max_radius * max_radius
+
+        def within(px, py):
+            return anchor is None or (px - anchor[0]) ** 2 + (py - anchor[1]) ** 2 <= r2
+
+        fallback = None
+        for attempt in range(48):
+            n = rng.choice((2, 3, 3, 4, 4))
+            h = rng.randrange(8)
+            cx, cy = x, y
+            pts = [(x, y)]
+            steps = []
+            for k in range(n):
+                if k == 0:
+                    cand = [i for i in range(8) if within(cx + dirs[i][0], cy + dirs[i][1])]
+                    if not cand:
+                        break
+                    h = h if h in cand else rng.choice(cand)
+                else:
+                    order = [((h + rng.choice(turns)) % 8) for _ in range(4)] + [(h + d) % 8 for d in (-1, 1, -2, 2, 4, 0)]
+                    nxt = next((i for i in order if within(cx + dirs[i][0], cy + dirs[i][1])), None)
+                    if nxt is None:
+                        break
+                    h = nxt
+                sx, sy = dirs[h]
+                cx, cy = cx + sx, cy + sy
+                pts.append((cx, cy))
+                steps.append((sx, sy))
+            if len(steps) != n:
+                continue
+            d2 = (cx - x) ** 2 + (cy - y) ** 2
+            if not (lo_sq <= d2 <= hi_sq) or not within(cx, cy):
+                continue
+            nzx = [sx for sx, _ in steps if sx]
+            nzy = [sy for _, sy in steps if sy]
+            mono = ((not nzx or all(v > 0 for v in nzx) or all(v < 0 for v in nzx))
+                    and (not nzy or all(v > 0 for v in nzy) or all(v < 0 for v in nzy)))
+            if fallback is None:
+                fallback = pts
+            if not mono or attempt >= 24 or rng.random() < 0.20:
+                chosen = pts
+                break
+        else:
+            chosen = fallback
+        if not chosen:
             return None
-        dx, dy = hand.rng.choice(steps)
-        total = hand.rng.uniform(0.18, 0.34)
-        if hand.rng.random() < 0.45 and dx * dx + dy * dy >= 4:
-            t1 = total * hand.rng.uniform(0.28, 0.42)
-            t2 = total * hand.rng.uniform(0.62, 0.78)
-            return [(0, x, y), (t1, x + round(dx / 3), y + round(dy / 3)),
-                    (t2, x + round(2 * dx / 3), y + round(2 * dy / 3)), (total, x + dx, y + dy)]
-        return [(0, x, y), (total * hand.rng.uniform(0.35, 0.55), x + round(dx / 2), y + round(dy / 2)),
-                (total, x + dx, y + dy)]
+        t, plan = 0.0, [(0.0, chosen[0][0], chosen[0][1])]
+        for px, py in chosen[1:]:
+            t += rng.uniform(0.05, 0.12)
+            plan.append((t, px, py))
+        return plan
 
     def read(self, lo=0.8, hi=1.2):
         """Give the viewer time to read. A small shift must stay over the same element or outside the page."""
