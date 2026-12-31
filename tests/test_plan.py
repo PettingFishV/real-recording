@@ -29,7 +29,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "de189d9baf14cc64")
+        self.assertEqual(digest(motion(7)), "7e8a5a4c4b81c019")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -40,12 +40,45 @@ class PlanTest(unittest.TestCase):
         for _ in range(600):
             plan = hi.plan_move(rng, 0, 0, rng.uniform(350, 700), 0)
             shapes.append(hi.shape(plan))
-            self.assertGreater(statistics.pstdev(b[0] - a[0] for a, b in zip(plan, plan[1:])), 0.00035)
+            for a, b in zip(plan, plan[1:-1]):
+                self.assertAlmostEqual(b[0] - a[0], 1 / 120)
             changes = [b[0] for a, b in zip(plan, plan[1:])
                        if tuple(map(round, a[1:])) != tuple(map(round, b[1:]))]
             self.assertLess(max(b - a for a, b in zip(changes, changes[1:])), 0.1)
         self.assertTrue(0.15 <= statistics.mean(m["corrections"] > 0 for m in shapes) <= 0.25)
         self.assertTrue(30 <= statistics.median(m["peak_at"] for m in shapes) <= 40)
+
+    def test_long_moves(self):
+        past = crossed = 0
+        correlations = []
+        for seed in range(600):
+            plan = hi.plan_move(random.Random(seed), 0, 100, 500, 100)
+            self.assertEqual(plan[-1][1:], (500, 100))
+            past += 502.9 <= max(x for _, x, y in plan) <= 514
+            ys = [y for _, x, y in plan]
+            crossed += min(ys) < 99 and max(ys) > 101
+            points = [p[1:] for p in plan[:-1:2]]
+            steps = [math.dist(a, b) for a, b in zip(points, points[1:])]
+            residual = [steps[i] - statistics.mean(steps[i - 2:i + 3]) for i in range(2, len(steps) - 2)]
+            correlations.append(statistics.correlation(residual[:-1], residual[1:]))
+        self.assertTrue(80 <= past <= 140)
+        self.assertTrue(45 <= crossed <= 190)
+        self.assertGreater(statistics.median(correlations), 0)
+        edge = hi.plan_move(random.Random(7), 0, 100, 500, 100, bounds=(0, 0, 503, 200))
+        self.assertTrue(501.9 < max(x for _, x, y in edge) <= 502)
+        self.assertEqual(edge[-1][1:], (500, 100))
+
+    def test_text_aim(self):
+        hand = mock.Mock(rng=random.Random(5))
+        ui = record.Ui(hand, None, mock.Mock(left=0, top=0), None)
+        for seed in range(100):
+            hand.rng.seed(seed)
+            ui.click((10, 10, 400, 30), text=True)
+            self.assertTrue(42 <= hand.click.call_args.args[0] <= 138)
+            hand.rng.seed(seed)
+            narrow = ui.aim((10, 10, 130, 30), text=True)
+            hand.rng.seed(seed)
+            self.assertEqual(narrow, ui.aim((10, 10, 130, 30)))
 
     def test_press_on_last_pixels(self):
         hand = object.__new__(hi.Hand)
@@ -73,10 +106,15 @@ class PlanTest(unittest.TestCase):
         ui.read(0.7, 0.7)
         hand.follow.assert_not_called()
         for _ in range(200):
-            ui.read(2, 2)
-        self.assertTrue(15 <= hand.follow.call_count <= 60)
+            ui.read(0.9, 0.9)
+        self.assertTrue(50 <= hand.follow.call_count <= 90)
         for call in hand.follow.call_args_list:
             self.assertTrue(1 <= math.dist(call.args[0][-1][1:], hand.at) <= 3)
+        hand.follow.reset_mock()
+        ui.page.evaluate.return_value = False
+        for _ in range(30):
+            ui.read(2, 2)
+        hand.follow.assert_not_called()
 
     def test_start_respects_flow_and_monitor(self):
         hand = mock.Mock(rng=random.Random(3))
@@ -94,12 +132,24 @@ class PlanTest(unittest.TestCase):
         hi.set_pace(events, text, 110, random.Random(8))
         same = [e["gap"] for i, e in enumerate(events) if i % 8 in range(1, 6)]
         other = [e["gap"] for i, e in enumerate(events) if i % 8 in (6, 7)]
-        self.assertGreaterEqual(min(same), 115)
+        self.assertGreaterEqual(min(same), 85)
+        self.assertGreater(statistics.pstdev(same), 10)
         self.assertGreater(statistics.mean(same), statistics.mean(other))
         events = [dict(k="char", ch="g"), dict(k="back"), dict(k="char", ch="t")]
         hi._slips(events, random.Random(3))
         self.assertNotEqual(hi.FINGER[events[0]["ch"]], hi.FINGER["t"])
         self.assertEqual(events[-1]["ch"], "t")
+
+    def test_special_gaps(self):
+        def gap(a, b):
+            events = [dict(k="char", ch=c, gap=100, hold=60) if c else dict(k="back", gap=100, hold=60)
+                      for c in (a, b)]
+            return hi.set_pace(events, "ab", 50, random.Random(8))[1]["gap"]
+
+        self.assertTrue(32 <= gap("", "") <= 60)
+        self.assertTrue(0.7 <= gap("0", "0") / gap("a", "b") <= 0.8)
+        for ch in 'B~!@#$%^&*()_+{}|:"<>?':
+            self.assertTrue(35 <= gap(" ", ch) - gap(" ", "b") <= 110)
 
     def test_presets_are_the_accepted_ones(self):
         self.assertEqual(hi.SPEEDS, {"fast": {"wpm": 95, "mouse": 1.0}})

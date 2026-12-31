@@ -205,27 +205,38 @@ class Screen:
             self.running.remove(p)
 
 
-def browser_profile(home):
+def browser_profile(home, flow=None):
     """Disposable bookmarks and a permission-free scratch pad. No external tabs or account."""
     profile = Path(home) / "Default"
     profile.mkdir()
     pad = Path(home) / "Notes"
     pad.mkdir()
+    import cv2
+    icons = {}
+    for size in (16, 32, 48, 128):
+        icons[str(size)] = name = f"icon{size}.png"
+        note = np.full((size, size, 3), (139, 237, 255), np.uint8)
+        unit = size // 16
+        for row in (4, 7, 10):
+            note[row * unit:(row + 1) * unit, 3 * unit:(10 if row == 10 else 13) * unit] = (41, 62, 75)
+        (pad / name).write_bytes(cv2.imencode(".png", note)[1].tobytes())
     (pad / "manifest.json").write_text(json.dumps({
-        "manifest_version": 3, "name": "Notes", "version": "1.0", "action": {"default_popup": "notes.html"}}))
+        "manifest_version": 3, "name": "Notes", "version": "1.0", "icons": icons,
+        "action": {"default_popup": "notes.html", "default_icon": icons}}))
     (pad / "notes.html").write_text('<textarea autofocus rows="12" cols="36"></textarea><script src="notes.js"></script>')
     (pad / "notes.js").write_text('const pad = document.querySelector("textarea"); pad.value = localStorage.note || ""; '
                                   'pad.oninput = () => localStorage.note = pad.value;')
     # Chromium names unpacked extensions after the first 128 bits of the path hash.
     ident = hashlib.sha256(os.fsencode(pad)).hexdigest()[:32].translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
-    prefs = {"bookmark_bar": {"show_on_all_tabs": True}, "extensions": {"pinned_extensions": [ident]},
+    bookmarks = getattr(flow, "BOOKMARKS", (("Calendar", "https://calendar.google.com/"), ("Drive", "https://drive.google.com/"),
+                                            ("GitHub", "https://github.com/"), ("Docs", "https://docs.google.com/")))
+    prefs = {"bookmark_bar": {"show_on_all_tabs": bool(bookmarks)}, "extensions": {"pinned_extensions": [ident]},
              "profile": {"avatar_index": 14}}
     (profile / "Preferences").write_text(json.dumps(prefs))
     roots = {k: {"type": "folder", "name": k, "id": str(i), "children": []}
              for i, k in enumerate(("bookmark_bar", "other", "synced"), 1)}
-    for i, (name, url) in enumerate((("Calendar", "calendar.google.com"), ("Drive", "drive.google.com"),
-                                      ("GitHub", "github.com"), ("Docs", "docs.google.com")), 4):
-        roots["bookmark_bar"]["children"].append({"type": "url", "id": str(i), "name": name, "url": f"https://{url}/"})
+    for i, (name, url) in enumerate(bookmarks, 4):
+        roots["bookmark_bar"]["children"].append({"type": "url", "id": str(i), "name": name, "url": url})
     (profile / "Bookmarks").write_text(json.dumps({"version": 1, "roots": roots}))
     return pad
 
@@ -236,6 +247,9 @@ class App:
 
     def __init__(self, screen, flow, serve=None, user=None, playwright=None):
         self.screen, self.flow, self.mine, self.widgets = screen, flow, [], None
+        self.browser_env = dict(screen.env)
+        if getattr(flow, "TZ", None):
+            self.browser_env["TZ"] = flow.TZ
         self.pw, self.browser, self.lent = playwright, None, bool(playwright)
         self.web, self.scale = getattr(flow, "URL", None), getattr(flow, "SCALE", 1.25)
         self.profile = tempfile.mkdtemp(prefix="realrec-")
@@ -244,9 +258,9 @@ class App:
         if self.web:
             wait_for(f"answer from {self.web}", lambda: answers(self.web), 120)
             browser = shutil.which("chromium") or shutil.which("google-chrome")
-            self._run(browser, env=screen.env, *[f"--user-data-dir={self.profile}", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check",
+            self._run(browser, env=self.browser_env, *[f"--user-data-dir={self.profile}", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check",
                       "--no-sandbox", "--test-type", "--lang=en-US", "--start-maximized", "--password-store=basic", "--disable-gpu", "--enable-unsafe-swiftshader",  # WebGL, drawn by the CPU
-                      f"--load-extension={browser_profile(self.profile)}", "--allow-browser-signin=false", f"--force-device-scale-factor={self.scale}",
+                      f"--load-extension={browser_profile(self.profile, flow)}", "--allow-browser-signin=false", f"--force-device-scale-factor={self.scale}",
                       "--disable-features=Translate", "about:blank"])
         elif hasattr(flow, "LAUNCH"):
             # Some programs show a warning when root runs them. Its own home: no settings from an earlier run.
@@ -272,7 +286,7 @@ class App:
         page = None
         if self.web:
             if shutil.which("tint2"):
-                self._run("tint2", env=self.screen.env)
+                self._run("tint2", env=self.browser_env)
             if not self.pw:
                 from playwright.sync_api import sync_playwright
                 self.pw = sync_playwright().start()

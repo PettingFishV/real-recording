@@ -206,20 +206,22 @@ class Ui:
             b = (*target, 0, 0)[:4]
         return self.ox + b[0] * self.dpr, self.oy + b[1] * self.dpr, b[2] * self.dpr, b[3] * self.dpr
 
-    def aim(self, target):
+    def aim(self, target, text=False):
         """(x, y, size): a point people would hit, near the middle and rarely the exact centre, and
         how many px across the target is."""
         x, y, w, h = self.box(target)
         g = self.hand.rng.gauss
         fx, fy = (max(0.2, min(0.8, g(0.5, s))) for s in (0.11, 0.10))
+        if text and w > 130:
+            fx = self.hand.rng.uniform(0.08, 0.32)
         return x + w * fx, y + h * fy, min(w, h) or 40
 
     def move(self, target, loose=False):
         """loose: no exact target, as when the pointer only gets out of the way."""
         self.hand.move(*self.aim(target), loose=loose)
 
-    def click(self, target, times=1):
-        self.hand.click(*self.aim(target), times=times, glide=hasattr(target, "bounding_box") or len(target) == 4)
+    def click(self, target, times=1, text=False):
+        self.hand.click(*self.aim(target, text=text), times=times, glide=hasattr(target, "bounding_box") or len(target) == 4)
 
     def drag(self, start, end, keys=()):
         (x0, y0, size), (x1, y1, _) = self.aim(start), self.aim(end)
@@ -240,8 +242,8 @@ class Ui:
         duration = hand.rng.uniform(lo, hi)
         end = hand.now() + duration
         if not hand.strokes:
-            if duration >= 1 and hand.at and self.page and hand.rng.random() < 0.2:
-                hand.wait(0.15, max(0.15, duration - 1.1))
+            if duration >= 0.9 and hand.at and self.page and hand.rng.random() < 0.35:
+                hand.wait(0.35 * duration, 0.55 * duration)
                 x, y = hand.at
                 dx, dy = hand.rng.choice([(a, b) for a in range(-3, 4) for b in range(-3, 4) if 1 <= a*a + b*b <= 9])
                 plan = [(0, x, y), (hand.rng.uniform(0.06, 0.12), x + round(dx / 2), y + round(dy / 2)),

@@ -1,0 +1,43 @@
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/real-recording/skills/real-recording/scripts"))
+
+
+@unittest.skipUnless(all(importlib.util.find_spec(m) for m in ("Xlib", "cv2", "numpy")), "needs recorder image")
+class ProfileTest(unittest.TestCase):
+    def test_flow_profile(self):
+        import cv2
+        import record_x11 as x
+
+        for bookmarks in (None, [], [("Stock", "http://localhost:8000/test")]):
+            flow = SimpleNamespace(URL="http://localhost")
+            if bookmarks is not None:
+                flow.BOOKMARKS, flow.TZ = bookmarks, "Pacific/Auckland"
+            screen = mock.Mock(env={"DISPLAY": ":42"})
+            with tempfile.TemporaryDirectory() as home, mock.patch.object(x.tempfile, "mkdtemp", return_value=home), \
+                    mock.patch.object(x, "wait_for"), mock.patch.object(x.App, "_run") as run:
+                app = x.App(screen, flow)
+                self.assertEqual(run.call_args.kwargs["env"].get("TZ"), getattr(flow, "TZ", None))
+                self.assertNotIn("TZ", screen.env)
+                profile = Path(app.profile) / "Default"
+                prefs = json.loads((profile / "Preferences").read_text())
+                self.assertEqual(prefs["bookmark_bar"]["show_on_all_tabs"], bookmarks != [])
+                items = json.loads((profile / "Bookmarks").read_text())["roots"]["bookmark_bar"]["children"]
+                if bookmarks is None:
+                    self.assertEqual([i["name"] for i in items], ["Calendar", "Drive", "GitHub", "Docs"])
+                else:
+                    self.assertEqual([(i["name"], i["url"]) for i in items], bookmarks)
+                pad = Path(home) / "Notes"
+                manifest = json.loads((pad / "manifest.json").read_text())
+                self.assertEqual(manifest["icons"], manifest["action"]["default_icon"])
+                for size in (16, 32, 48, 128):
+                    icon = cv2.imread(str(pad / manifest["icons"][str(size)]))
+                    self.assertEqual(icon.shape[:2], (size, size))
+                    self.assertGreater(icon[:, :, 2].std(), 20)

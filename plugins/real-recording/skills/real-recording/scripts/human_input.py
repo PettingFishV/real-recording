@@ -60,7 +60,7 @@ def _odds(p, k):
     return p if k == 1 else k * p / (1 - p + k * p)
 
 
-def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, habits=PLAIN):
+def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, habits=PLAIN, bounds=None):
     """[(seconds, x, y), ...]: one fast curved throw that lands beside the target, then none to two
     slower corrections. size: px across the target; small ones take longer and more corrections.
     scale multiplies durations, care divides the misses and the curve. loose: anywhere near (x1, y1) will do, so one
@@ -98,6 +98,14 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             ends.append((x1 + rest * math.cos(turn), y1 + rest * math.sin(turn)))
     elif dist >= SHORT_MOVE:
         first *= 1.8 + 0.5 * far  # straight onto the target: the same throw with a longer brake
+        if not loose and dist >= 250 and rng.random() < 0.23:
+            past = rng.triangular(3, 14, 3) / dist
+            px, py = x1 + dx * past, y1 + dy * past
+            if bounds:
+                px = _clip(px, bounds[0], bounds[2] - 1)
+                py = _clip(py, bounds[1], bounds[3] - 1)
+            if (px, py) != (x1, y1):
+                ends.append((px, py))
         if loose and rng.random() < 0.4:
             drift, turn = rng.uniform(8, 24), math.atan2(dy, dx) + rng.gauss(0, 0.7)
             ends.append((x1 - drift * math.cos(turn), y1 - drift * math.sin(turn)))
@@ -119,6 +127,8 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             # Start the correction on the previous leg's braking arc.
             a = t - min(0.035, (t - legs[-1][0] / scale) * rng.uniform(0.045, 0.085))
             b = a + (0.19 if i == 1 else 0.12) * rng.uniform(0.8, 1.25) + 0.022 * math.log2(1 + span / size)
+            if not fixes and not loose:
+                b += 0.035
             bend, skew = _clip(rng.gauss(0, 0.08), -0.16, 0.16), rng.uniform(0.75, 1.0)
         legs.append((a * scale, b * scale, bx - ax, by - ay, bend, skew, rng.uniform(0.75, 1.35)))
         ax, ay, t = bx, by, b
@@ -126,6 +136,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     # Small, correlated changes of pace and direction vanish at both ends.
     phase, side = rng.uniform(0, math.tau), rng.uniform(0, math.tau)
     waves = rng.uniform(3.5, 5.5) * math.tau
+    s2 = rng.choice((-1, 1)) * rng.uniform(2, 6) / dist if dist >= SHORT_MOVE and rng.random() < 0.2 else 0
     out, t = [], 0.0
     while t < total:
         x, y = x0, y0
@@ -134,9 +145,11 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             envelope = math.sin(math.pi * u) ** 2
             s = _ease((u + 0.006 * envelope * math.sin(waves * u + phase)) ** skew)
             off = bend * math.sin(math.pi * s ** apex) + 0.002 * envelope * math.sin(waves * u + side)
+            if s2 and a == 0:
+                off = 0.05 * off + s2 * envelope * math.sin(math.tau * s)
             x, y = x + lx * s - ly * off, y + ly * s + lx * off
         out.append((t, x, y))
-        t += rng.uniform(0.003, 0.0055)
+        t += 1 / 120
     if total - out[-1][0] < 0.002:
         out.pop()
     out.append((total, x1, y1))
@@ -277,12 +290,26 @@ def set_pace(events, text, wpm, rng, habits=None):
         e["hold"] = max(28, e["hold"] * factor if not habits else
                         habits["hold"] * (e["hold"] / MODEL_HOLD) ** (habits["hold_spread"] / TYPED["hold_spread"]))
     _slips(events, rng)
-    floors = [rng.uniform(115, 140) if _one_finger(a, b) else 22 for a, b in zip(events, events[1:])]
+    floors = []
+    for a, b in zip(events, events[1:]):
+        ch = b.get("ch", "")
+        if a["k"] == b["k"] == "back":
+            b["gap"] = rng.uniform(32, 60)
+            floors.append(b["gap"])
+            continue
+        floor = _clip(rng.lognormvariate(math.log(122), 0.22), 85, 190) if _one_finger(a, b) else 22
+        if ch and ch == a.get("ch"):
+            b["gap"] = max(floor, b["gap"]) * rng.uniform(0.7, 0.8)
+            floor = b["gap"]
+        if ch and (ch.isupper() or ch in '~!@#$%^&*()_+{}|:"<>?'):
+            b["gap"] = max(floor, b["gap"]) + rng.uniform(35, 110)
+            floor = b["gap"]
+        floors.append(floor)
     # Pay for finger travel from gaps with room to spare, preserving the requested prose speed.
     gaps = list(zip(events[1:], floors))
-    cost = sum(max(0, floor - e["gap"]) for e, floor in gaps)
+    cost = sum(max(floor, e["gap"]) for e, floor in gaps) - want if len(typed) == len(events) > 1 else 0
     spare = sum(max(0, e["gap"] - floor) for e, floor in gaps)
-    share = min(1, cost / spare) if spare and len(typed) == len(events) else 0
+    share = min(1, cost / spare) if spare else 0
     for e, floor in gaps:
         e["gap"] = floor + max(0, e["gap"] - floor) * (1 - share)
     if habits:
@@ -538,7 +565,8 @@ class Hand:
         x0, y0 = self.at or cursor()
         # With the button down people steer; that is planned. Everything else is a stroke once made by hand.
         real = self.strokes and care == 1 and self.strokes.move(self.rng, x0, y0, x, y, self.bounds, loose)
-        plan = real[0] if real else plan_move(self.rng, x0, y0, x, y, size, self.speed["mouse"] * slow, care, loose, self.mouse_habits)
+        plan = real[0] if real else plan_move(self.rng, x0, y0, x, y, size, self.speed["mouse"] * slow, care, loose,
+                                            self.mouse_habits, getattr(self, "bounds", None))
         return plan, real[1] if real else None
 
     def move(self, x, y, size=40, slow=1.0, care=1.0, loose=False):
