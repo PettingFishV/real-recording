@@ -18,6 +18,7 @@ import ctypes
 import ctypes.wintypes as wt
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -188,7 +189,7 @@ class Ui:
         """Poll condition() (read state only), then pause briefly. Returns its value."""
         start = time.perf_counter()
         end = start + timeout
-        next_drift = start + 0.6
+        next_drift = start + self.hand.rng.uniform(0.28, 0.45)
         anchor = self.hand.at
         while not (got := condition()):
             now = time.perf_counter()
@@ -225,26 +226,41 @@ class Ui:
             b = (*target, 0, 0)[:4]
         return self.ox + b[0] * self.dpr, self.oy + b[1] * self.dpr, b[2] * self.dpr, b[3] * self.dpr
 
+    def _aim_box(self, bx, by, bw, bh, text=False):
+        g = self.hand.rng.gauss
+        fx, fy = (max(0.15, min(0.85, g(0.5, s))) for s in (0.16, 0.16))
+        if text and bw > 130:
+            fx = self.hand.rng.uniform(0.08, 0.32)
+        return bx + bw * fx, by + bh * fy, min(bw, bh) or 40
+
     def aim(self, target, text=False):
         """(x, y, size): a point people would hit, near the middle and rarely the exact centre, and
         how many px across the target is."""
-        x, y, w, h = self.box(target)
-        g = self.hand.rng.gauss
-        fx, fy = (max(0.15, min(0.85, g(0.5, s))) for s in (0.16, 0.16))
-        if text and w > 130:
-            fx = self.hand.rng.uniform(0.08, 0.32)
-        return x + w * fx, y + h * fy, min(w, h) or 40
+        return self._aim_box(*self.box(target), text=text)
 
     def move(self, target, loose=False):
         """loose: no exact target, as when the pointer only gets out of the way."""
         self.hand.move(*self.aim(target), loose=loose)
 
     def click(self, target, times=1, text=False):
-        self.hand.click(*self.aim(target, text=text), times=times, glide=hasattr(target, "bounding_box") or len(target) == 4)
+        bx, by, bw, bh = self.box(target)
+        x, y, size = self._aim_box(bx, by, bw, bh, text=text)
+        glide = hasattr(target, "bounding_box") or len(target) == 4
+        at = self.hand.at
+        if (not text and isinstance(at, (tuple, list)) and len(at) == 2 and bw > 0 and bh > 0
+                and bx + 0.2 * bw <= at[0] <= bx + 0.8 * bw
+                and by + 0.2 * bh <= at[1] <= by + 0.8 * bh
+                and math.hypot(at[0] - x, at[1] - y) < 25):
+            x, y = at[0], at[1]
+        self.hand.click(x, y, size, times=times, glide=glide)
 
     def drag(self, start, end, keys=()):
         (x0, y0, size), (x1, y1, _) = self.aim(start), self.aim(end)
         self.hand.drag(x0, y0, x1, y1, size, keys)
+
+    def warm_type(self, text, **kw):
+        """Pre-plan a future ui.type() call in the background."""
+        self.hand.warm_type(text, **kw)
 
     def type(self, text, park=None, **kw):
         """park: where to put the pointer first, so that it does not cover the text."""
@@ -256,12 +272,10 @@ class Ui:
         self.hand.scroll(notches)
 
     def _drift_plan(self, lo_sq=1, hi_sq=25, anchor=None, max_radius=6):
-        """Short 2-5 step random-walk drift with uneven intervals and occasional deflection or recoil."""
+        """Short 2-5 step continuous-angle drift without 180-deg fold-backs or repeated 45-deg grid pairs."""
         hand = self.hand
         rng = hand.rng
         x, y = hand.at
-        dirs = ((1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1))
-        turns = (-1, 1, -1, 1, -1, 1, -2, 2, -3, 3, 4, 0, 0)
         r2 = max_radius * max_radius
         wide = hi_sq > 25
 
@@ -271,24 +285,35 @@ class Ui:
         fallback = None
         for attempt in range(48):
             n = rng.choice((2, 3, 3, 4, 4, 5)) if wide else rng.choice((2, 3, 3, 4, 4))
-            h = rng.randrange(8)
+            theta = rng.uniform(0, math.tau)
             cx, cy = x, y
             pts = [(x, y)]
             steps = []
             for k in range(n):
-                mag = rng.choice((1, 2, 2, 3)) if wide else 1
-                if k == 0:
-                    cand = [i for i in range(8) if within(cx + dirs[i][0] * mag, cy + dirs[i][1] * mag)]
-                    if not cand:
-                        break
-                    h = h if h in cand else rng.choice(cand)
-                else:
-                    order = [((h + rng.choice(turns)) % 8) for _ in range(4)] + [(h + d) % 8 for d in (-1, 1, -2, 2, 4, 0)]
-                    nxt = next((i for i in order if within(cx + dirs[i][0] * mag, cy + dirs[i][1] * mag)), None)
-                    if nxt is None:
-                        break
-                    h = nxt
-                sx, sy = dirs[h][0] * mag, dirs[h][1] * mag
+                picked = None
+                for sub in range(12):
+                    if k == 0:
+                        cand_theta = theta if sub == 0 else rng.uniform(0, math.tau)
+                    else:
+                        cand_theta = theta + max(-1.5, min(1.5, rng.gauss(0, 0.55)))
+                    r = rng.uniform(1.1, 3.0) if wide else rng.uniform(1.0, 2.1)
+                    sx, sy = round(r * math.cos(cand_theta)), round(r * math.sin(cand_theta))
+                    if sx == 0 and sy == 0:
+                        continue
+                    if not within(cx + sx, cy + sy):
+                        continue
+                    if steps:
+                        psx, psy = steps[-1]
+                        dot = psx * sx + psy * sy
+                        if dot < -0.5 * math.hypot(psx, psy) * math.hypot(sx, sy):
+                            continue
+                        if abs(psx) == abs(psy) and abs(sx) == abs(sy) and psx * sy == psy * sx:
+                            continue
+                    picked = (cand_theta, sx, sy)
+                    break
+                if picked is None:
+                    break
+                theta, sx, sy = picked
                 cx, cy = cx + sx, cy + sy
                 pts.append((cx, cy))
                 steps.append((sx, sy))
@@ -297,13 +322,10 @@ class Ui:
             d2 = (cx - x) ** 2 + (cy - y) ** 2
             if not (lo_sq <= d2 <= hi_sq) or not within(cx, cy):
                 continue
-            nzx = [sx for sx, _ in steps if sx]
-            nzy = [sy for _, sy in steps if sy]
-            mono = ((not nzx or all(v > 0 for v in nzx) or all(v < 0 for v in nzx))
-                    and (not nzy or all(v > 0 for v in nzy) or all(v < 0 for v in nzy)))
+            collinear = all(steps[0][0] * b[1] - steps[0][1] * b[0] == 0 for b in steps[1:])
             if fallback is None:
                 fallback = pts
-            if not mono or attempt >= 24 or rng.random() < 0.20:
+            if not collinear or attempt >= 24:
                 chosen = pts
                 break
         else:
@@ -312,21 +334,27 @@ class Ui:
             return None
         t, plan = 0.0, [(0.0, chosen[0][0], chosen[0][1])]
         for px, py in chosen[1:]:
-            t += rng.uniform(0.05, 0.14)
+            t += rng.uniform(0.022, 0.055)
             plan.append((t, px, py))
         return plan
 
-    def read(self, lo=0.8, hi=1.2):
+    def read(self, lo=0.8, hi=1.2, drift=True):
         """Give the viewer time to read. A small shift must stay over the same element or outside the page."""
         hand = self.hand
         duration = hand.rng.uniform(lo, hi)
         end = hand.now() + duration
         if not hand.strokes:
-            if duration >= 0.48 and hand.at and self.page and hand.rng.random() < 0.38:
-                hand.wait(hand.rng.uniform(0.15, 0.65) * duration)
-                plan = self._drift_plan(9, 144)
-                if plan and self.same_place(plan):
-                    hand.follow(plan)
+            if drift and duration >= 0.38 and hand.at and self.page and hand.rng.random() < 0.58:
+                plan = self._drift_plan(4, 81)
+                if not plan or not self.same_place(plan):
+                    plan = self._drift_plan(2, 25)
+                    if plan and not self.same_place(plan):
+                        plan = None
+                if plan:
+                    avail = (end - hand.now()) - plan[-1][0] - 0.22
+                    if avail > 0.08:
+                        hand.wait(hand.rng.uniform(0.08, min(avail, 0.55 * duration)))
+                        hand.follow(plan)
             return hand.wait(max(0, end - hand.now()))
         hand.wait(0.3, 0.6)
         if hand.rng.random() < 0.5 and hand.at and hand.bounds and (plan := hand.strokes.fidget(hand.rng, *hand.at, hand.bounds)):

@@ -7,7 +7,7 @@ from pathlib import Path
 import pagemarks
 
 SETTINGS = {"URL", "LAUNCH", "SERVE", "BEFORE", "AFTER", "FILES", "PACKAGES", "BASE", "NETWORK", "WINDOWS", "START", "SCALE", "VALUES"}
-UI = {"click", "move", "drag", "type", "scroll", "read", "mark", "wait_until", "hand", "page", "widget", "box", "aim", "out"}
+UI = {"click", "move", "drag", "type", "warm_type", "scroll", "read", "mark", "wait_until", "hand", "page", "widget", "box", "aim", "out"}
 ACTS = {"click", "dblclick", "fill", "press", "press_sequentially", "type", "check", "uncheck", "select_option", "hover", "tap",
         "drag_to", "set_input_files", "goto", "reload", "dispatch_event", "clear", "focus"}
 

@@ -60,7 +60,8 @@ def _odds(p, k):
     return p if k == 1 else k * p / (1 - p + k * p)
 
 
-def _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, wobble=1.0, s2_blend=0.05):
+def _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, wobble=1.0, s2_blend=0.05,
+                 tremor=0.0, waves2=0.0, phase2=0.0):
     total = legs[-1][1]
     out, t = [], 0.0
     while t < total:
@@ -72,6 +73,10 @@ def _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, wobble=1.0, s2_bl
             off = bend * math.sin(math.pi * s ** apex) + 0.002 * wobble * envelope * math.sin(waves * u + side)
             if s2 and a == 0:
                 off = s2_blend * off + s2 * wobble * envelope * math.sin(math.tau * s)
+            if tremor and a == 0:
+                span = math.hypot(lx, ly)
+                if span > 1:
+                    off += tremor * wobble * envelope * math.sin(waves2 * u + phase2) / span
             x, y = x + lx * s - ly * off, y + ly * s + lx * off
         out.append((t, x, y))
         t += 1 / 120
@@ -101,7 +106,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     small = _clip(1 - (size - 16) / 36, 0, 1)
     draw = rng.random()
     far = _clip((dist - 450) / 250, 0, 1)
-    if loose or dist < SHORT_MOVE or draw < _odds((0.58 - 0.30 * small) * (1 - 0.22 * far), own["hit"]):
+    if loose or dist < SHORT_MOVE or draw < _odds((0.46 - 0.28 * small) * (1 - 0.22 * far), own["hit"]):
         fixes = 0  # larger targets land in one stroke more often; small ones still correct
     else:
         most = 0.90 - 0.10 * small
@@ -109,7 +114,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
         if size >= 36:
             fixes = min(fixes, 1)  # large targets do not need a second corrective leg
     ends, legs, t, overshot = [], [], 0.0, False
-    p_over = 0.24 + 0.24 * far
+    p_over = 0.30 + 0.26 * far
     if fixes:
         # The miss scatters around the target and grows with distance; most throws fall short.
         miss = _clip(0.14 * own["miss"] * rng.lognormvariate(0, 0.50) * dist / care, 8, min(0.28 * dist, 160 * max(1, own["miss"])))
@@ -128,7 +133,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             ends.append((x1 + rest * math.cos(turn), y1 + rest * math.sin(turn)))
     elif dist >= SHORT_MOVE:
         first *= 1.22 + 0.10 * far  # straight onto the target: the same throw with a longer brake
-        if not loose and dist >= 250 and rng.random() < p_over:
+        if not loose and dist >= 180 and rng.random() < p_over:
             overshot = True
             cap = min(40, 0.055 * dist)
             miss = min(rng.triangular(16, 36, 23), cap)
@@ -182,8 +187,8 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             # Overshoots blend in a smooth U/J arc; corrective legs overlap deeply without an in-flight dead stop.
             if i == 1:
                 if overshot:
-                    a = t - rng.uniform(0.06, 0.14) * dur0
-                    d = (0.112 + 0.024 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.85, 1.18)
+                    a = t - max(rng.uniform(0.03, 0.08) * dur0, 0.020 if span < 15 else 0.0)
+                    d = (rng.uniform(0.145, 0.165) + 0.024 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.85, 1.18)
                 else:
                     blend = min(1.0, own["hit"] ** 0.5)
                     a = t - rng.uniform(0.24, 0.42) * dur0 * blend
@@ -195,7 +200,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             if i == 1 and overshot:
                 sign = 1 if bend0 > 0 else (-1 if bend0 < 0 else rng.choice((-1, 1)))
                 bend = sign * rng.uniform(0.14, 0.20)
-                skew = rng.uniform(0.75, 1.0)
+                skew = rng.uniform(0.70, 0.88)
             else:
                 bend = _clip(rng.gauss(0, 0.08), -0.16, 0.16)
                 skew = rng.uniform(0.68, 1.0)
@@ -204,22 +209,25 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     # Small, correlated changes of pace and direction vanish at both ends.
     phase, side = rng.uniform(0, math.tau), rng.uniform(0, math.tau)
     waves = rng.uniform(0.9, 1.8) * math.tau
+    waves2 = rng.uniform(3.0, 5.5) * math.tau
+    phase2 = rng.uniform(0, math.tau)
+    tremor = 0.9 * rng.uniform(0.6, 5.0) / care if dist >= SHORT_MOVE else 0.0
     s2 = rng.choice((-1, 1)) * rng.uniform(2, 6) / dist if dist >= SHORT_MOVE and rng.random() < 0.2 else 0
     s2_blend = 1.0 if dist >= 250 and care == 1 and not loose else 0.05
     if not bounds:
-        return _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0, s2_blend)
+        return _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0, s2_blend, tremor, waves2, phase2)
     # Keep the full sampled curve inside bounds (~10 px left/top, ~16 px right, ~26 px bottom when endpoints allow).
     def inside(pts):
         return all(bx0 <= px <= bx1 and by0 <= py <= by1 for _, px, py in pts)
 
-    out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0, s2_blend)
+    out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0, s2_blend, tremor, waves2, phase2)
     if inside(out):
         return out
     # First try flipping the arc inward toward the screen interior.
     legs[0][4] = -legs[0][4]
     if overshot and len(legs) > 1:
         legs[1][4] = -legs[1][4]
-    out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0, s2_blend)
+    out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0, s2_blend, tremor, waves2, phase2)
     if inside(out):
         return out
     # Shrink |bend| (and s2) until every sampled point clears the edges.
@@ -228,13 +236,13 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
         for factor in (0.75, 0.5, 0.3, 0.15, 0.05, 0.0):
             for k, lg in enumerate(legs):
                 lg[4] = orig[k] * (sign if k == 0 or (k == 1 and overshot) else 1) * factor
-            out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2 * factor, 1.0, s2_blend)
+            out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2 * factor, 1.0, s2_blend, tremor, waves2, phase2)
             if inside(out):
                 return out
     for lg in legs:
         lg[4] = 0.0
     for wf in (0.5, 0.2, 0.0):
-        out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, 0.0, wf, s2_blend)
+        out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, 0.0, wf, s2_blend, tremor, waves2, phase2)
         if inside(out):
             return out
     return out
@@ -577,6 +585,7 @@ class Hand:
         self.bounds = None  # (left, top, right, bottom): a stray throw must not leave this screen
         self.us = user32.LoadKeyboardLayoutW("00000409", 0) if WINDOWS else None
         self.log = []  # what was played, for the take's report
+        self._warm = {}  # pre-planned typing jobs keyed by call arguments
 
     def __enter__(self):
         ready = threading.Event()
@@ -801,22 +810,62 @@ class Hand:
             time.sleep(self.rng.uniform(0.02, 0.06))
             self._key(vk, up=True)
 
+    def _typing_key(self, text, paste_code, fixes, knobs):
+        return (text, bool(paste_code), tuple(fixes) if fixes is not None else None, tuple(sorted(knobs.items())))
+
+    def _build_typing_plan(self, rng, text, paste_code, fixes, typing_habits, knobs):
+        for i in range(200):
+            own = typing_habits
+            if own and fixes and i > 20:  # the flow wants fewer slips than this user makes
+                own = {**own, **{k: own[k] * 0.9 ** (i - 20) for k in ("fixes", "redo")}}
+            events = plan_typing(text, rng.randrange(1 << 30), paste_code, habits=own, **knobs)
+            n = sum(a["k"] != "back" and b["k"] == "back" for a, b in zip(events, events[1:]))
+            if not fixes or fixes[0] <= n <= fixes[1]:
+                return events, n
+        raise RuntimeError(f"no plan with {fixes} corrections in 200 tries")
+
+    def warm_type(self, text, paste_code=False, fixes=None, **knobs):
+        """Pre-plan typing in a background thread so a matching type() call starts without Node latency."""
+        knobs = {"wpm": self.speed["wpm"], **knobs}
+        key = self._typing_key(text, paste_code, fixes, knobs)
+        sub_rng = random.Random(self.rng.randrange(1 << 30))
+        habits = dict(self.typing_habits) if self.typing_habits else None
+        done, box = threading.Event(), {}
+
+        def run():
+            try:
+                box["ok"] = self._build_typing_plan(sub_rng, text, paste_code, fixes, habits, knobs)
+            except BaseException as exc:
+                box["err"] = exc
+            finally:
+                done.set()
+
+        t = threading.Thread(target=run, daemon=True)
+        warm = getattr(self, "_warm", None)
+        if warm is None:
+            warm = self._warm = {}
+        warm.setdefault(key, []).append((done, box, t))
+        t.start()
+
     def type(self, text, paste_code=False, fixes=None, nudge=False, **knobs):
         """Type text at the speed setting (wpm=... overrides it). fixes=(lo, hi) picks a plan whose number of corrections is in that range.
         nudge=True adds a small pointer shift afterwards (off by default so keyboard-only steps stay still).
         The window must use the US layout (the recorder sets it)."""
         t_enter = time.perf_counter()
         knobs = {"wpm": self.speed["wpm"], **knobs}
-        for i in range(200):
-            own = self.typing_habits
-            if own and fixes and i > 20:  # the flow wants fewer slips than this user makes
-                own = {**own, **{k: own[k] * 0.9 ** (i - 20) for k in ("fixes", "redo")}}
-            events = plan_typing(text, self.rng.randrange(1 << 30), paste_code, habits=own, **knobs)
-            n = sum(a["k"] != "back" and b["k"] == "back" for a, b in zip(events, events[1:]))
-            if not fixes or fixes[0] <= n <= fixes[1]:
-                break
+        key = self._typing_key(text, paste_code, fixes, knobs)
+        warm = getattr(self, "_warm", None)
+        queued = warm.get(key) if warm else None
+        if queued:
+            done, box, _ = queued.pop(0)
+            if not queued:
+                warm.pop(key, None)
+            done.wait()
+            if "err" in box:
+                raise box["err"]
+            events, n = box["ok"]
         else:
-            raise RuntimeError(f"no plan with {fixes} corrections in 200 tries")
+            events, n = self._build_typing_plan(self.rng, text, paste_code, fixes, self.typing_habits, knobs)
         span = sum(e["gap"] for e in events[1:])
         self.note("type", chars=len(text), keys=len(events), fixes=n, ms=round(span),
                   wpm=round((len(text) - 1) / 5 / (span / 60000)) if span else 0)

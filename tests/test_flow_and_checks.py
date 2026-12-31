@@ -37,6 +37,7 @@ class LintTest(unittest.TestCase):
 
     def test_good_flow(self):
         self.assertEqual(self.problems(pair=True), [])
+        self.assertEqual(self.problems('ui.click(ui.page.locator("#a"))', 'ui.warm_type("hello")\n    ui.click(ui.page.locator("#a"))'), [])
 
     def test_each_mistake_is_named(self):
         for old, new, said in (

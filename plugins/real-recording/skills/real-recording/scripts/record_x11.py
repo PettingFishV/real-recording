@@ -50,6 +50,14 @@ class X11Hand(hi.Hand):
         self.spare = [low + i for i, syms in enumerate(table) if not any(syms)]
         self.lent = {}
         self.cursors, self.trail, self.moving = {}, [], False  # cursor pictures seen; (clock, x, y) of every move event
+        if shutil.which("node"):
+            threading.Thread(
+                target=lambda: subprocess.run(
+                    ["node", hi.humantype_script(), "--help"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                ),
+                daemon=True,
+            ).start()
         return self
 
     def __exit__(self, *exc):

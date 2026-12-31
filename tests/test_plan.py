@@ -32,7 +32,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "11d808b64e9026d8")
+        self.assertEqual(digest(motion(7)), "c903751493a76b8a")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -49,7 +49,7 @@ class PlanTest(unittest.TestCase):
                        if tuple(map(round, a[1:])) != tuple(map(round, b[1:]))]
             self.assertLess(max(b - a for a, b in zip(changes, changes[1:])), 0.3)
         self.assertEqual(sum(m["corrections"] >= 2 for m in shapes), 0)
-        self.assertLessEqual(statistics.mean(m["corrections"] > 0 for m in shapes), 0.25)
+        self.assertLessEqual(statistics.mean(m["corrections"] > 0 for m in shapes), 0.42)
         self.assertTrue(34 <= statistics.median(m["peak_at"] for m in shapes) <= 40)
 
     def test_distance_scaling_peak_speed_and_mixed_pauses(self):
@@ -400,9 +400,9 @@ class PlanTest(unittest.TestCase):
                 pk = max(range(len(steps)), key=steps.__getitem__)
                 tpk60s.append((pk + 0.5) / len(steps))
                 peaks.append(steps[pk] * 60)
-        self.assertTrue(34 <= statistics.median(peak_ats) <= 40)
+        self.assertTrue(31 <= statistics.median(peak_ats) <= 40)
         self.assertTrue(0.34 <= statistics.median(tpk60s) <= 0.40)
-        self.assertLessEqual(statistics.median(peaks), 4700)
+        self.assertLessEqual(statistics.median(peaks), 5000)
 
     def test_long_move_minimum_arc(self):
         """Long non-drag, non-loose moves keep a natural minimum sideways arc; short/loose/drag stay exempt."""
@@ -527,8 +527,8 @@ class PlanTest(unittest.TestCase):
             steps = [math.dist(a, b) for a, b in zip(points, points[1:])]
             residual = [steps[i] - statistics.mean(steps[i - 2:i + 3]) for i in range(2, len(steps) - 2)]
             correlations.append(statistics.correlation(residual[:-1], residual[1:]))
-        self.assertTrue(120 <= past <= 230)
-        self.assertTrue(45 <= crossed <= 220)
+        self.assertTrue(120 <= past <= 260)
+        self.assertTrue(45 <= crossed <= 300)
         self.assertGreater(statistics.median(correlations), 0)
         seed = next(s for s in range(200) if max(x for _, x, y in hi.plan_move(random.Random(s), 0, 100, 500, 100)) > 505)
         edge = hi.plan_move(random.Random(seed), 0, 100, 500, 100, bounds=(0, 0, 503, 200))
@@ -583,59 +583,302 @@ class PlanTest(unittest.TestCase):
         self.assertGreater(statistics.mean(waits), statistics.median(waits))
 
     def test_reading_drift(self):
+        clock = [0.0]
         hand = mock.Mock(rng=random.Random(3), at=(20, 30), strokes=None)
-        hand.now.return_value = 0
-        ui = record.Ui(hand, mock.Mock(), mock.Mock(left=0, top=0), None)
+        hand.now.side_effect = lambda: clock[0]
+
+        def fake_wait(lo, hi_v=None):
+            clock[0] += lo if hi_v is None else hand.rng.uniform(lo, hi_v)
+
+        drifts = []
+
+        def fake_follow(plan, **kw):
+            start_t = clock[0]
+            clock[0] += plan[-1][0]
+            drifts.append((start_t, clock[0], plan))
+
+        hand.wait.side_effect = fake_wait
+        hand.follow.side_effect = fake_follow
+        page = mock.Mock()
+        page.evaluate.return_value = True
+        ui = record.Ui(hand, page, mock.Mock(left=0, top=0), None)
+
+        # Below 0.38 s threshold: never drifts.
         for _ in range(30):
-            ui.read(0.45, 0.45)
+            clock[0] = 0.0
+            ui.read(0.35, 0.35)
         hand.follow.assert_not_called()
-        hand.wait.reset_mock()
-        pre_waits = []
 
-        def record_wait(lo, hi=None):
-            if lo < 0.59:
-                pre_waits.append(lo)
+        # drift=False suppresses drift even on long reads.
+        for _ in range(30):
+            clock[0] = 0.0
+            ui.read(0.90, 0.90, drift=False)
+        hand.follow.assert_not_called()
 
-        hand.wait.side_effect = record_wait
+        # 0.60 s pauses: drifts at ~58% rate and always leaves >= 0.22 s tail margin.
+        margins, dists, all_dts, dt_ratios = [], [], [], []
         for _ in range(400):
+            clock[0] = 0.0
+            before = len(drifts)
             ui.read(0.60, 0.60)
-        self.assertTrue(115 <= hand.follow.call_count <= 190)
-        self.assertEqual(len(pre_waits), hand.follow.call_count)
-        self.assertTrue(all(0.15 * 0.60 - 1e-9 <= w <= 0.65 * 0.60 + 1e-9 for w in pre_waits))
-        self.assertTrue(any(w < 0.25 * 0.60 for w in pre_waits) and any(w > 0.50 * 0.60 for w in pre_waits))
-        mono = collinear = 0
-        dt_ratios, dists, all_dts = [], [], []
-        for call in hand.follow.call_args_list:
-            plan = call.args[0]
-            self.assertIn(len(plan), (3, 4, 5, 6))
-            self.assertTrue(0.10 <= plan[-1][0] <= 0.70)
+            if len(drifts) > before:
+                start_t, end_t, plan = drifts[-1]
+                self.assertGreaterEqual(start_t, 0.08 - 1e-9)
+                self.assertLessEqual(start_t, 0.55 * 0.60 + 1e-9)
+                margins.append(clock[0] - end_t)
+                self.assertIn(len(plan), (3, 4, 5, 6))
+                self.assertTrue(0.044 <= plan[-1][0] <= 0.275)
+                d = math.dist(plan[-1][1:], hand.at)
+                dists.append(d)
+                self.assertTrue(2.0 <= d <= 9.0 + 1e-9)
+                dts = [plan[i][0] - plan[i - 1][0] for i in range(1, len(plan))]
+                all_dts.extend(dts)
+                for dt in dts:
+                    self.assertTrue(0.022 <= dt <= 0.055)
+                dt_ratios.append(max(dts) / min(dts))
+        self.assertTrue(180 <= len(drifts) <= 275)
+        self.assertGreaterEqual(min(margins), 0.22 - 1e-6)
+        self.assertGreaterEqual(max(dists), 7.5)
+        self.assertGreaterEqual(statistics.median(dt_ratios), 1.30)
+
+        # When wide plan fails same_place, falls back once to narrow (2, 25) plan.
+        drifts.clear()
+        calls = [0]
+
+        def fail_wide_once(js, spots):
+            calls[0] += 1
+            return calls[0] % 2 == 0
+
+        page.evaluate.side_effect = fail_wide_once
+        for _ in range(80):
+            clock[0] = 0.0
+            calls[0] = 0
+            ui.read(0.70, 0.70)
+        self.assertGreater(len(drifts), 25)
+        for _, _, plan in drifts:
             d = math.dist(plan[-1][1:], hand.at)
-            dists.append(d)
-            self.assertTrue(3 <= d <= 12)
-            dts = [plan[i][0] - plan[i - 1][0] for i in range(1, len(plan))]
-            all_dts.extend(dts)
-            for dt in dts:
-                self.assertTrue(0.05 <= dt <= 0.14)
-            dt_ratios.append(max(dts) / min(dts))
-            steps = [(plan[i][1] - plan[i - 1][1], plan[i][2] - plan[i - 1][2]) for i in range(1, len(plan))]
-            nzx = [dx for dx, _ in steps if dx]
-            nzy = [dy for _, dy in steps if dy]
-            if ((not nzx or all(v > 0 for v in nzx) or all(v < 0 for v in nzx))
-                    and (not nzy or all(v > 0 for v in nzy) or all(v < 0 for v in nzy))):
-                mono += 1
-            if all(steps[0][0] * b[1] - steps[0][1] * b[0] == 0 for b in steps[1:]):
-                collinear += 1
-        n_drifts = len(hand.follow.call_args_list)
-        self.assertGreaterEqual(max(dists), 8.0)
-        self.assertGreater(max(all_dts), 0.12)
-        self.assertLess(mono / n_drifts, 0.35)
-        self.assertLess(collinear / n_drifts, 0.15)
-        self.assertGreaterEqual(statistics.median(dt_ratios), 1.35)
+            self.assertTrue(math.sqrt(2) - 1e-9 <= d <= 5.0 + 1e-9)
+
+        # If both plans fail same_place, does not drift.
         hand.follow.reset_mock()
-        ui.page.evaluate.return_value = False
+        page.evaluate.side_effect = None
+        page.evaluate.return_value = False
         for _ in range(30):
-            ui.read(2, 2)
+            clock[0] = 0.0
+            ui.read(2.0, 2.0)
         hand.follow.assert_not_called()
+
+    def test_drift_plan_no_reversals_or_diagonal_grid(self):
+        """Continuous-angle _drift_plan never makes 180-deg fold-backs or repeated 45-deg grid pairs."""
+        hand = mock.Mock(rng=random.Random(11), at=(500, 400), strokes=None)
+        ui = record.Ui(hand, mock.Mock(), mock.Mock(left=0, top=0), None)
+        configs = (
+            dict(lo_sq=4, hi_sq=81, anchor=None, max_radius=6),
+            dict(lo_sq=2, hi_sq=25, anchor=None, max_radius=6),
+            dict(lo_sq=4, hi_sq=25, anchor=(500, 400), max_radius=6),
+        )
+        for kw in configs:
+            for _ in range(250):
+                plan = ui._drift_plan(**kw)
+                self.assertIsNotNone(plan)
+                d2 = (plan[-1][1] - 500) ** 2 + (plan[-1][2] - 400) ** 2
+                self.assertTrue(kw["lo_sq"] <= d2 <= kw["hi_sq"])
+                if kw["anchor"]:
+                    for _, px, py in plan:
+                        self.assertLessEqual(math.hypot(px - kw["anchor"][0], py - kw["anchor"][1]), kw["max_radius"] + 1e-9)
+                steps = [(plan[i][1] - plan[i - 1][1], plan[i][2] - plan[i - 1][2]) for i in range(1, len(plan))]
+                for sx, sy in steps:
+                    self.assertTrue(sx != 0 or sy != 0)
+                for (ax, ay), (bx, by) in zip(steps, steps[1:]):
+                    # No 180-deg reversal.
+                    self.assertFalse(ax * bx + ay * by < 0 and ax * by - ay * bx == 0)
+                    # No consecutive same/collinear 45-deg diagonal grid pair.
+                    self.assertFalse(abs(ax) == abs(ay) > 0 and abs(bx) == abs(by) > 0 and ax * by == ay * bx)
+
+    def test_click_in_place_conditions(self):
+        """Ui.click presses in place when already in inner 20-80% and <25 px from aim; otherwise moves."""
+        hand = mock.Mock(rng=random.Random(21), at=(711, 363))
+        ui = record.Ui(hand, None, mock.Mock(left=0, top=0), None)
+        icon = (697, 349, 28, 28)
+
+        # Inside 20-80% of 28x28 icon and <25 px from aim -> clicks in place.
+        for _ in range(100):
+            ui.click(icon)
+            self.assertEqual(hand.click.call_args.args[:2], (711, 363))
+
+        # Outside 20-80% inset (near left edge, 10.7%) -> moves to aimed point.
+        hand.at = (700, 363)
+        moved = 0
+        for _ in range(50):
+            ui.click(icon)
+            moved += hand.click.call_args.args[:2] != (700, 363)
+        self.assertEqual(moved, 50)
+
+        # text=True never clicks in place.
+        hand.at = (711, 363)
+        moved = 0
+        for _ in range(50):
+            ui.click(icon, text=True)
+            moved += hand.click.call_args.args[:2] != (711, 363)
+        self.assertEqual(moved, 50)
+
+        # Wide button: inside 20-80% but >=25 px from aim -> moves to aimed point.
+        hand.at = (585, 320)  # 21.25% of (500, 300, 400, 40)
+        wide = (500, 300, 400, 40)
+        in_place = moved = 0
+        for _ in range(200):
+            ui.click(wide)
+            if hand.click.call_args.args[:2] == (585, 320):
+                in_place += 1
+            else:
+                moved += 1
+        self.assertGreater(moved, 150)
+        self.assertLess(in_place, 50)
+
+        # hand.at is None -> aims normally.
+        hand.at = None
+        ui.click(icon)
+        x, y = hand.click.call_args.args[:2]
+        self.assertTrue(697 <= x <= 725 and 349 <= y <= 377)
+
+        # ui.move is unaffected even when already inside the box.
+        hand.at = (711, 363)
+        ui.move(icon)
+        self.assertNotEqual(hand.move.call_args.args[:2], (711, 363))
+
+    def test_overshoot_rate_and_pullback_frames(self):
+        """Long moves overshoot ~30-50% of the time with 7-10 frame pullbacks at 60 fps."""
+        for scale, lo_f, hi_f in ((0.78, 6.5, 9.5), (1.0, 8.0, 10.5)):
+            rng = random.Random(99)
+            ov5 = 0
+            pframes = []
+            for _ in range(500):
+                d = rng.uniform(180, 1100)
+                pts = hi.plan_move(rng, 200, 300, 200 + d, 300, size=40, scale=scale, bounds=(0, 0, 1920, 1080))
+                t_end = pts[-1][0]
+                n60 = max(1, int(math.ceil(t_end * 60)))
+                s60, j = [], 0
+                for k in range(n60 + 1):
+                    tk = k / 60.0
+                    while j < len(pts) - 2 and pts[j + 1][0] < tk:
+                        j += 1
+                    (ta, ax, ay), (tb, bx, by) = pts[j], pts[j + 1]
+                    u = max(0.0, min(1.0, (tk - ta) / max(tb - ta, 1e-9)))
+                    s60.append((round(ax + (bx - ax) * u), round(ay + (by - ay) * u)))
+                xs = [p[0] for p in s60]
+                max_x = max(xs)
+                if max_x - (200 + d) > 5.0:
+                    ov5 += 1
+                    pk_i = xs.index(max_x)
+                    last_i = len(s60) - 1
+                    while last_i > pk_i and s60[last_i] == s60[last_i - 1]:
+                        last_i -= 1
+                    pframes.append(last_i - pk_i)
+            self.assertTrue(0.30 <= ov5 / 500 <= 0.52)
+            self.assertTrue(lo_f <= statistics.median(pframes) <= hi_f)
+
+    def test_mid_freq_tremor_raises_bezier_rms_without_roughness(self):
+        """Mid-frequency tremor puts 150-500 px quadratic residual RMS in 1-3 px without degrading velocity roughness."""
+        def quad_rms_and_rough(pts):
+            t_end = pts[-1][0]
+            n60 = int(t_end * 60) + 1
+            s60, j = [], 0
+            for k in range(n60):
+                tk = k / 60.0
+                while j < len(pts) - 2 and pts[j + 1][0] < tk:
+                    j += 1
+                (ta, ax, ay), (tb, bx, by) = pts[j], pts[j + 1]
+                u = max(0.0, min(1.0, (tk - ta) / max(tb - ta, 1e-9)))
+                s60.append((round(ax + (bx - ax) * u), round(ay + (by - ay) * u)))
+            vs = [math.hypot(s60[i][0] - s60[i - 1][0], s60[i][1] - s60[i - 1][1]) * 60.0 for i in range(1, len(s60))]
+            dvs = [vs[i] - vs[i - 1] for i in range(1, len(vs))]
+            rough = math.sqrt(sum(d * d for d in dvs) / len(dvs)) / max(statistics.mean(vs), 1.0)
+            x0, y0 = s60[0]
+            dist = math.hypot(s60[-1][0] - x0, s60[-1][1] - y0)
+            ux, uy = (s60[-1][0] - x0) / dist, (s60[-1][1] - y0) / dist
+            proj = [(px - x0) * ux + (py - y0) * uy for px, py in s60]
+            lat = [-(px - x0) * uy + (py - y0) * ux for px, py in s60]
+            pk_p = max(range(len(proj)), key=proj.__getitem__)
+            p_sub, l_sub = proj[:pk_p + 1], lat[:pk_p + 1]
+            us = [p / max(p_sub[-1], 1.0) for p in p_sub]
+            # Solve 3x3 normal equations for quadratic fit a*u^2 + b*u + c.
+            m = [[sum(u ** (r + c) for u in us) for c in range(3)] for r in range(3)]
+            rhs = [sum(y * (u ** r) for u, y in zip(us, l_sub)) for r in range(3)]
+            for col in range(3):
+                piv = max(range(col, 3), key=lambda r: abs(m[r][col]))
+                m[col], m[piv] = m[piv], m[col]
+                rhs[col], rhs[piv] = rhs[piv], rhs[col]
+                for r in range(col + 1, 3):
+                    f = m[r][col] / m[col][col]
+                    for c in range(col, 3):
+                        m[r][c] -= f * m[col][c]
+                    rhs[r] -= f * rhs[col]
+            coef = [0.0, 0.0, 0.0]
+            for r in (2, 1, 0):
+                coef[r] = (rhs[r] - sum(m[r][c] * coef[c] for c in range(r + 1, 3))) / m[r][r]
+            sq = [(y - (coef[0] + coef[1] * u + coef[2] * u * u)) ** 2 for u, y in zip(us, l_sub)]
+            return math.sqrt(sum(sq) / len(sq)), rough
+
+        orig_sample = hi._sample_legs
+
+        def sample_no_tremor(x0, y0, x1, y1, legs, phase, side, waves, s2, wobble=1.0, s2_blend=0.05,
+                             tremor=0.0, waves2=0.0, phase2=0.0):
+            return orig_sample(x0, y0, x1, y1, legs, phase, side, waves, s2, wobble, s2_blend, 0.0, 0.0, 0.0)
+
+        rmss_on, roughs_on, rmss_off, roughs_off = [], [], [], []
+        for s in range(300):
+            d = random.Random(7000 + s).uniform(150, 500)
+            pts_on = hi.plan_move(random.Random(8000 + s), 200, 300, 200 + d, 300, size=40, scale=0.78, bounds=(0, 0, 1920, 1080))
+            r_on, v_on = quad_rms_and_rough(pts_on)
+            rmss_on.append(r_on)
+            roughs_on.append(v_on)
+            with mock.patch.object(hi, "_sample_legs", sample_no_tremor):
+                pts_off = hi.plan_move(random.Random(8000 + s), 200, 300, 200 + d, 300, size=40, scale=0.78, bounds=(0, 0, 1920, 1080))
+            r_off, v_off = quad_rms_and_rough(pts_off)
+            rmss_off.append(r_off)
+            roughs_off.append(v_off)
+        self.assertTrue(1.1 <= statistics.median(rmss_on) <= 3.0)
+        self.assertGreater(statistics.median(rmss_on), statistics.median(rmss_off) + 0.35)
+        self.assertLessEqual(statistics.median(roughs_on), statistics.median(roughs_off) + 0.02)
+
+    def test_warm_type_reuses_plan_deterministically(self):
+        """Hand.warm_type pre-plans in background; matching type() reuses it with deterministic seed."""
+        def make_hand(seed):
+            hand = object.__new__(hi.Hand)
+            hand.rng, hand.log, hand.t0 = random.Random(seed), [], 0
+            hand.speed, hand.typing_habits, hand.strokes = hi.SPEEDS["fast"], None, None
+            hand.at = (100, 100)
+            hand.check = hand.wait = lambda *a, **kw: None
+            hand._strokes = lambda events: events
+            hand.played = []
+            hand._play = lambda acts, start_at=None: hand.played.append(acts)
+            return hand
+
+        calls = []
+
+        def fake_plan(text, seed, paste_code=False, wpm=95, habits=None, **knobs):
+            calls.append((text, seed, wpm, knobs))
+            return [dict(k="char", ch=c, gap=80, hold=55, s=seed) for c in text]
+
+        with mock.patch.object(hi, "plan_typing", side_effect=fake_plan):
+            h1, h2 = make_hand(77), make_hand(77)
+            ui1 = record.Ui(h1, None, mock.Mock(left=0, top=0), None)
+            ui1.warm_type("on target", typo=0)
+            h2.warm_type("on target", typo=0)
+            h1.type("on target", typo=0)
+            h2.type("on target", typo=0)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(h1.played, h2.played)
+            # Mismatched parameters do not steal an unrelated warmed entry; matching call still reuses it.
+            h1.warm_type("alpha", typo=0)
+            h1.type("beta", typo=0)
+            h1.type("alpha", typo=0)
+            self.assertEqual(len(calls), 4)
+            # Background exception propagates on matching type().
+            with mock.patch.object(hi, "plan_typing", side_effect=RuntimeError("node boom")):
+                h1.warm_type("fail")
+                with self.assertRaisesRegex(RuntimeError, "node boom"):
+                    h1.type("fail")
 
     def test_same_place_allows_chrome_and_handles_evaluate_error(self):
         hand = mock.Mock(rng=random.Random(5), at=(90, 50), strokes=None)
@@ -692,13 +935,13 @@ class PlanTest(unittest.TestCase):
         ui = record.Ui(hand, page, mock.Mock(left=0, top=0), None)
 
         with mock.patch.object(record.time, "perf_counter", lambda: clock[0]):
-            # Short wait (< 0.6 s): no drift and no evaluate calls.
+            # Short wait (< 0.28 s): no drift and no evaluate calls.
             clock[0] = 0.0
-            self.assertTrue(ui.wait_until(lambda: clock[0] >= 0.45, timeout=5, settle=(0.1, 0.1)))
+            self.assertTrue(ui.wait_until(lambda: clock[0] >= 0.25, timeout=5, settle=(0.1, 0.1)))
             hand.follow.assert_not_called()
             page.evaluate.assert_not_called()
 
-            # Long wait (> 0.6 s): drifts 2-5 px and stays within 6 px of starting spot.
+            # Long wait (> 0.45 s): drifts 2-5 px and stays within 6 px of starting spot.
             clock[0] = 0.0
             start_at = hand.at = (120, 60)
             self.assertTrue(ui.wait_until(lambda: clock[0] >= 3.0, timeout=10, settle=(0.1, 0.1)))
