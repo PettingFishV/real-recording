@@ -29,7 +29,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "6c37634b870fd5e6")
+        self.assertEqual(digest(motion(7)), "bb030a1e6c486456")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -45,8 +45,56 @@ class PlanTest(unittest.TestCase):
             changes = [b[0] for a, b in zip(plan, plan[1:])
                        if tuple(map(round, a[1:])) != tuple(map(round, b[1:]))]
             self.assertLess(max(b - a for a, b in zip(changes, changes[1:])), 0.3)
-        self.assertTrue(0.80 <= statistics.mean(m["corrections"] > 0 for m in shapes) <= 0.95)
-        self.assertTrue(8 <= statistics.median(m["peak_at"] for m in shapes) <= 22)
+        self.assertTrue(0.30 <= statistics.mean(m["corrections"] > 0 for m in shapes) <= 0.60)
+        self.assertTrue(26 <= statistics.median(m["peak_at"] for m in shapes) <= 42)
+
+    def test_distance_scaling_peak_speed_and_mixed_pauses(self):
+        """Throw duration scales with distance; peak speeds stay human; pauses mix overlap and brief stops."""
+        med_dur, all_tpk, all_ratio, all_z3, pause_ms = {}, [], [], [], []
+        for dist in (300, 650, 930, 1100):
+            rng = random.Random(42)
+            durs, vmaxs, max_steps = [], [], []
+            for _ in range(250):
+                pts = hi.plan_move(rng, 200, 300, 200 + dist, 300, size=40, scale=1.0)
+                t_end = pts[-1][0]
+                durs.append(t_end)
+                n60 = max(1, int(math.ceil(t_end * 60)))
+                s60, j = [], 0
+                for k in range(n60 + 1):
+                    tk = k / 60.0
+                    while j < len(pts) - 2 and pts[j + 1][0] < tk:
+                        j += 1
+                    (ta, ax, ay), (tb, bx, by) = pts[j], pts[j + 1]
+                    u = max(0.0, min(1.0, (tk - ta) / max(tb - ta, 1e-9)))
+                    s60.append((round(ax + (bx - ax) * u), round(ay + (by - ay) * u)))
+                steps = [math.hypot(s60[i][0] - s60[i - 1][0], s60[i][1] - s60[i - 1][1]) for i in range(1, len(s60))]
+                nz = [i for i, v in enumerate(steps) if v > 0]
+                steps = steps[nz[0]:nz[-1] + 1]
+                pk = max(range(len(steps)), key=steps.__getitem__)
+                vmax = steps[pk] * 60
+                vmean = dist / (len(steps) / 60.0)
+                vmaxs.append(vmax)
+                max_steps.append(steps[pk])
+                all_tpk.append((pk + 0.5) / len(steps))
+                all_ratio.append(vmax / vmean)
+                best_z = cur_z = 0
+                for v in steps[pk:]:
+                    if v == 0:
+                        cur_z += 1
+                        best_z = max(best_z, cur_z)
+                    else:
+                        cur_z = 0
+                all_z3.append(best_z >= 3)
+                if best_z >= 3:
+                    pause_ms.append(best_z / 60.0 * 1000)
+            med_dur[dist] = statistics.median(durs)
+            self.assertLessEqual(statistics.median(vmaxs), 6000)
+            self.assertLessEqual(sorted(max_steps)[int(0.95 * len(max_steps))], 120)
+        self.assertTrue(med_dur[300] < med_dur[650] < med_dur[930] < med_dur[1100])
+        self.assertTrue(0.30 <= statistics.median(all_tpk) <= 0.42)
+        self.assertTrue(2.0 <= statistics.median(all_ratio) <= 3.5)
+        self.assertTrue(0.10 <= statistics.mean(all_z3) <= 0.45)
+        self.assertGreater(max(pause_ms) - min(pause_ms), 60)
 
     def test_long_moves(self):
         past = crossed = 0
@@ -54,19 +102,19 @@ class PlanTest(unittest.TestCase):
         for seed in range(600):
             plan = hi.plan_move(random.Random(seed), 0, 100, 500, 100)
             self.assertEqual(plan[-1][1:], (500, 100))
-            past += 502.9 <= max(x for _, x, y in plan) <= 514
+            past += max(x for _, x, y in plan) > 502.9
             ys = [y for _, x, y in plan]
             crossed += min(ys) < 99 and max(ys) > 101
             points = [p[1:] for p in plan[:-1:2]]
             steps = [math.dist(a, b) for a, b in zip(points, points[1:])]
             residual = [steps[i] - statistics.mean(steps[i - 2:i + 3]) for i in range(2, len(steps) - 2)]
             correlations.append(statistics.correlation(residual[:-1], residual[1:]))
-        self.assertTrue(25 <= past <= 90)
+        self.assertTrue(60 <= past <= 160)
         self.assertTrue(45 <= crossed <= 190)
         self.assertGreater(statistics.median(correlations), 0)
-        seed = next(s for s in range(200) if max(x for _, x, y in hi.plan_move(random.Random(s), 0, 100, 500, 100)) > 502.9)
+        seed = next(s for s in range(200) if max(x for _, x, y in hi.plan_move(random.Random(s), 0, 100, 500, 100)) > 505)
         edge = hi.plan_move(random.Random(seed), 0, 100, 500, 100, bounds=(0, 0, 503, 200))
-        self.assertTrue(502 < max(x for _, x, y in edge) < 503)
+        self.assertTrue(500 <= max(x for _, x, y in edge) < 503)
         self.assertEqual(edge[-1][1:], (500, 100))
 
     def test_text_aim(self):
@@ -104,11 +152,11 @@ class PlanTest(unittest.TestCase):
         hand = mock.Mock(rng=random.Random(3), at=(20, 30), strokes=None)
         hand.now.return_value = 0
         ui = record.Ui(hand, mock.Mock(), mock.Mock(left=0, top=0), None)
-        ui.read(0.7, 0.7)
+        ui.read(0.5, 0.5)
         hand.follow.assert_not_called()
         for _ in range(200):
-            ui.read(0.9, 0.9)
-        self.assertTrue(50 <= hand.follow.call_count <= 90)
+            ui.read(0.65, 0.65)
+        self.assertTrue(30 <= hand.follow.call_count <= 70)
         for call in hand.follow.call_args_list:
             self.assertTrue(1 <= math.dist(call.args[0][-1][1:], hand.at) <= 3)
         hand.follow.reset_mock()
@@ -116,6 +164,25 @@ class PlanTest(unittest.TestCase):
         for _ in range(30):
             ui.read(2, 2)
         hand.follow.assert_not_called()
+
+    def test_type_nudge_is_opt_in(self):
+        hand = object.__new__(hi.Hand)
+        hand.rng, hand.log, hand.t0 = random.Random(5), [], 0
+        hand.speed, hand.typing_habits, hand.strokes = hi.SPEEDS["fast"], None, None
+        hand.check = hand.wait = lambda *a, **kw: None
+        moved = []
+        hand.put = lambda x, y: moved.append((round(x), round(y))) or setattr(hand, "at", (round(x), round(y)))
+        hand._play = lambda acts, start_at=None: None
+        hand._strokes = lambda events: []
+        fake_events = [dict(k="char", ch="a", gap=100, hold=60), dict(k="char", ch="b", gap=90, hold=60)]
+        with mock.patch.object(hi, "plan_typing", return_value=fake_events), \
+                mock.patch.object(hi, "_sleep_until", lambda t: None):
+            hand.at = (100, 100)
+            hand.type("ab")
+            self.assertEqual(moved, [])
+            hand.type("ab", nudge=True)
+            self.assertTrue(moved)
+            self.assertTrue(3.5 <= math.dist((100, 100), hand.at) <= 9.5)
 
     def test_start_respects_flow_and_monitor(self):
         hand = mock.Mock(rng=random.Random(3))
@@ -142,15 +209,29 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(events[-1]["ch"], "t")
 
     def test_special_gaps(self):
-        def gap(a, b):
+        def gap(a, b, wpm=50):
             events = [dict(k="char", ch=c, gap=100, hold=60) if c else dict(k="back", gap=100, hold=60)
                       for c in (a, b)]
-            return hi.set_pace(events, "ab", 50, random.Random(8))[1]["gap"]
+            return hi.set_pace(events, "ab", wpm, random.Random(8))[1]["gap"]
 
-        self.assertTrue(32 <= gap("", "") <= 60)
-        self.assertTrue(0.7 <= gap("0", "0") / gap("a", "b") <= 0.8)
+        self.assertTrue(45 <= gap("", "") <= 65)
+        self.assertTrue(72 <= gap("0", "0", wpm=90) <= 110)
         for ch in 'B~!@#$%^&*()_+{}|:"<>?':
             self.assertTrue(35 <= gap(" ", ch) - gap(" ", "b") <= 110)
+
+    def test_typing_floors_and_repeated_run(self):
+        text = "target $48,000"
+        for seed in range(1, 25):
+            rng = random.Random(seed)
+            events = [dict(k="char", ch=c, gap=rng.uniform(40, 220), hold=70) for c in text]
+            # Simulate humantype's slow last '0'
+            events[-1]["gap"] = 220.0
+            paced = hi.set_pace(events, text, 90, random.Random(seed))
+            gaps = [e["gap"] for e in paced[1:]]
+            self.assertGreaterEqual(min(gaps), 46)
+            z1, z2 = paced[-2]["gap"], paced[-1]["gap"]
+            self.assertTrue(72 <= z1 <= 110 and 72 <= z2 <= 110)
+            self.assertLessEqual(abs(z2 - z1), 15)
 
     def test_presets_are_the_accepted_ones(self):
         self.assertEqual(hi.SPEEDS, {"fast": {"wpm": 95, "mouse": 1.0}})

@@ -75,30 +75,30 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     if own["spread"] > 1:
         pace = max(min(pace, 0.5), pace * _clip(rng.lognormvariate(0, 0.3 * (own["spread"] - 1)), 0.75, 1.7))
     scale *= pace  # never under half the preset: the recorder then drops frames, and an eye loses the pointer
-    # Distance is covered by going faster: past 500 px the throw takes no longer.
-    first = 0.23 * min(1, dist / 500) ** 0.2 * _clip(rng.lognormvariate(0, 0.13 * min(1, own["spread"])), 0.75, 1.35) * own["throw"]
+    # Throw duration grows with distance so cross-screen moves stay within human peak speeds.
+    first = 0.195 * (dist / 300) ** 0.60 * _clip(rng.lognormvariate(0, 0.12 * min(1, own["spread"])), 0.84, 1.30) * own["throw"]
     small = _clip(1 - (size - 20) / 60, 0, 1)
     draw = rng.random()
     far = _clip((dist - 450) / 250, 0, 1)
-    if loose or dist < SHORT_MOVE or draw < _odds((0.14 - 0.08 * small) * (1 - 0.85 * far), own["hit"]):
+    if loose or dist < SHORT_MOVE or draw < _odds((0.18 - 0.08 * small) * (1 - 0.50 * far), own["hit"]):
         fixes = 0  # a long throw seldom hits at once
     else:
-        most = 0.80 - 0.14 * small
+        most = 0.85 - 0.10 * small
         fixes = 1 if draw < (most if own["two"] == 1 else 1 - _odds(1 - most, own["two"])) else 2
     ends, legs, t = [], [], 0.0
     if fixes:
         # The miss scatters around the target and grows with distance; most throws fall short.
-        miss = _clip(0.14 * own["miss"] * rng.lognormvariate(0, 0.55) * dist / care, 8, min(0.3 * dist, 170 * max(1, own["miss"])))
+        miss = _clip(0.14 * own["miss"] * rng.lognormvariate(0, 0.50) * dist / care, 8, min(0.28 * dist, 160 * max(1, own["miss"])))
         past = rng.random() < 0.15
         miss *= 0.5 if past else 1  # running past costs the way back, so it is kept smaller
         turn = math.atan2(dy, dx) + (0 if past else math.pi) + _clip(rng.gauss(0, 0.35), -0.6, 0.6)
         ends.append((x1 + miss * math.cos(turn), y1 + miss * math.sin(turn)))
         if fixes == 2:
-            rest = _clip(rng.uniform(0.15, 0.35) * miss, 4, 40)
+            rest = _clip(rng.uniform(0.15, 0.35) * miss, 4, 36)
             turn += rng.gauss(0, 0.9) + (math.pi if rng.random() < 0.35 else 0)
             ends.append((x1 + rest * math.cos(turn), y1 + rest * math.sin(turn)))
     elif dist >= SHORT_MOVE:
-        first *= 1.8 + 0.5 * far  # straight onto the target: the same throw with a longer brake
+        first *= 1.25 + 0.15 * far  # straight onto the target: the same throw with a longer brake
         if not loose and dist >= 250 and rng.random() < 0.23:
             past = rng.triangular(3, 14, 3) / dist
             px, py = x1 + dx * past, y1 + dy * past
@@ -111,23 +111,29 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     if bounds:
         ends = [(_clip(px, bounds[0], bounds[2] - 1), _clip(py, bounds[1], bounds[3] - 1))
                 for px, py in ends[:-1]] + [ends[-1]]
-    ax, ay = x0, y0
+    ax, ay, dur0 = x0, y0, first
     for i, (bx, by) in enumerate(ends):
         span = math.hypot(bx - ax, by - ay)
         if i == 0:
-            a, b = 0.0, first
+            dur0 = first * (span / dist) ** 0.40 if fixes and dist > 0 else first
+            a, b = 0.0, dur0
             wide = max(1, own["bend"])
             bend = _clip(rng.gauss(0, 0.1 * own["bend"]), -0.19 * wide, 0.19 * wide) / care if dist >= SHORT_MOVE else rng.gauss(0, 0.02)
-            skew = (rng.uniform(0.72, 0.92) if fixes else rng.uniform(0.56, 0.7)) * own["skew"]
+            skew = (rng.uniform(0.84, 1.04) if fixes else rng.uniform(0.72, 0.88)) * own["skew"]
             if len(ends) > 1:
                 # Arc towards the side from which the correction continues, not away from it.
                 swing = _turn(math.atan2(y1 - by, x1 - bx), math.atan2(by - ay, bx - ax))
                 if abs(swing) < math.pi / 2 and bend * swing > 0:
                     bend = -bend
         else:
-            # The throw stops beside the target (or just past it), hesitates, then a quick nudge lands on it.
-            a = t + (rng.uniform(-0.05, 0.16) if i == 1 else rng.uniform(-0.03, 0.06))
-            b = a + (0.27 if i == 1 else 0.14) * rng.uniform(0.8, 1.25) + 0.022 * math.log2(1 + span / size)
+            # Some moves pause briefly beside the target before nudging in; most blend from the braking arc.
+            if i == 1:
+                a = t + rng.uniform(0.01, 0.16) if (fixes and rng.random() < 0.32) else t - rng.uniform(0.12, 0.22) * dur0
+                d = (0.088 + 0.026 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.82, 1.22)
+            else:
+                a = t + rng.uniform(-0.04, 0.03)
+                d = (0.075 + 0.018 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.82, 1.22)
+            b = a + d
             bend, skew = _clip(rng.gauss(0, 0.08), -0.16, 0.16), rng.uniform(0.75, 1.0)
         legs.append((a * scale, b * scale, bx - ax, by - ay, bend, skew, rng.uniform(0.75, 1.35)))
         ax, ay, t = bx, by, b
@@ -285,21 +291,30 @@ def set_pace(events, text, wpm, rng, habits=None):
     else:
         factor = 72 / wpm  # one key, or with pastes: the usual factor for prose
     for e in typed:
-        e["gap"] = max(22, e["gap"] * factor)
-        e["hold"] = max(28, e["hold"] * factor if not habits else
+        e["gap"] = max(48, e["gap"] * factor)
+        e["hold"] = max(32, e["hold"] * factor if not habits else
                         habits["hold"] * (e["hold"] / MODEL_HOLD) ** (habits["hold_spread"] / TYPED["hold_spread"]))
     _slips(events, rng)
-    floors = []
+    floors, prev_repeat = [], None
     for a, b in zip(events, events[1:]):
         ch = b.get("ch", "")
         if a["k"] == b["k"] == "back":
-            b["gap"] = rng.uniform(32, 60)
+            b["gap"] = rng.uniform(45, 65)
             floors.append(b["gap"])
+            prev_repeat = None
             continue
-        floor = _clip(rng.lognormvariate(math.log(122), 0.22), 85, 190) if _one_finger(a, b) else 22
         if ch and ch == a.get("ch"):
-            b["gap"] = max(floor, b["gap"]) * rng.uniform(0.7, 0.8)
-            floor = b["gap"]
+            # Steady ballistic rhythm for repeated taps on the same key (e.g. 000).
+            if prev_repeat is None:
+                tap = _clip(rng.lognormvariate(math.log(90 * (95 / max(wpm, 40)) ** 0.35), 0.11), 72, 110)
+            else:
+                tap = _clip(prev_repeat * rng.uniform(0.92, 1.08), 72, 110)
+            b["gap"] = tap
+            floors.append(tap)
+            prev_repeat = tap
+            continue
+        prev_repeat = None
+        floor = _clip(rng.lognormvariate(math.log(122), 0.22), 85, 190) if _one_finger(a, b) else rng.uniform(48, 58)
         if ch and (ch.isupper() or ch in '~!@#$%^&*()_+{}|:"<>?'):
             b["gap"] = max(floor, b["gap"]) + rng.uniform(35, 110)
             floor = b["gap"]
@@ -678,9 +693,11 @@ class Hand:
             time.sleep(self.rng.uniform(0.02, 0.06))
             self._key(vk, up=True)
 
-    def type(self, text, paste_code=False, fixes=None, **knobs):
+    def type(self, text, paste_code=False, fixes=None, nudge=False, **knobs):
         """Type text at the speed setting (wpm=... overrides it). fixes=(lo, hi) picks a plan whose number of corrections is in that range.
+        nudge=True adds a small pointer shift afterwards (off by default so keyboard-only steps stay still).
         The window must use the US layout (the recorder sets it)."""
+        t_enter = time.perf_counter()
         knobs = {"wpm": self.speed["wpm"], **knobs}
         for i in range(200):
             own = self.typing_habits
@@ -699,13 +716,13 @@ class Hand:
         if any(e["k"] == "paste" for e in events):
             saved = _clipboard()
         try:
-            self._play(self._strokes(events))
+            self._play(self._strokes(events), start_at=t_enter)
         finally:
             if saved is not None:
                 _clipboard(saved)
-        # The hand travels back to the mouse and shifts it a little on landing.
-        self.wait(0.12, 0.22)
-        if self.at:
+        if nudge and self.at:
+            # Optional return-to-mouse shift when the caller knows the hand leaves the keyboard.
+            self.wait(0.12, 0.22)
             (x, y), turn, far = self.at, self.rng.uniform(0, 2 * math.pi), self.rng.uniform(4, 9)
             t0, span = time.perf_counter(), self.rng.uniform(0.22, 0.3)
             for i in range(1, 41):
@@ -715,7 +732,9 @@ class Hand:
                 to = round(x + far * math.cos(turn) * s), round(y + far * math.sin(turn) * s)
                 if to != self.at:
                     self.put(*to)
-        self.wait(0.03, 0.08)
+            self.wait(0.03, 0.08)
+        else:
+            self.wait(0.10, 0.24)
 
     def _strokes(self, events):
         """Flatten events to [(ms, order, action, arg)] with Shift wrapped around capitals."""
@@ -748,9 +767,15 @@ class Hand:
                     shift_up = None
         return sorted(acts, key=lambda a: a[0])
 
-    def _play(self, acts):
+    def _play(self, acts, start_at=None):
         self.check()
-        start = time.perf_counter() - min(0, acts[0][0] if acts else 0) / 1000
+        lead = acts[0][0] if acts else 0
+        now = time.perf_counter()
+        if start_at is not None and lead > 0:
+            # Absorb planner startup latency into the initial lead-in without compressing inter-key gaps.
+            start = max(start_at, now - lead / 1000)
+        else:
+            start = now - min(0, lead) / 1000
         for ms, act, arg in acts:
             due = start + ms / 1000
             while due - time.perf_counter() > 0.06:

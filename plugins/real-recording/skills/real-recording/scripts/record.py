@@ -242,12 +242,12 @@ class Ui:
         duration = hand.rng.uniform(lo, hi)
         end = hand.now() + duration
         if not hand.strokes:
-            if duration >= 0.9 and hand.at and self.page and hand.rng.random() < 0.35:
-                hand.wait(0.35 * duration, 0.55 * duration)
+            if duration >= 0.6 and hand.at and self.page and hand.rng.random() < 0.25:
+                hand.wait(0.30 * duration, 0.55 * duration)
                 x, y = hand.at
                 dx, dy = hand.rng.choice([(a, b) for a in range(-3, 4) for b in range(-3, 4) if 1 <= a*a + b*b <= 9])
-                plan = [(0, x, y), (hand.rng.uniform(0.06, 0.12), x + round(dx / 2), y + round(dy / 2)),
-                        (hand.rng.uniform(0.15, 0.28), x + dx, y + dy)]
+                plan = [(0, x, y), (hand.rng.uniform(0.08, 0.15), x + round(dx / 2), y + round(dy / 2)),
+                        (hand.rng.uniform(0.18, 0.34), x + dx, y + dy)]
                 if self.same_place(plan):
                     hand.follow(plan)
             return hand.wait(max(0, end - hand.now()))
