@@ -2,6 +2,7 @@
 
 Lines for the caller start with "> " on stderr; the rest of stderr is the log. stdout is a tar of /out.
 """
+import faulthandler
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ import tarfile
 import threading
 import time
 import traceback
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -37,6 +39,16 @@ def say(text):
 
 def stage(text):
     print(f"[{time.time() - T0:6.2f}] {text}", file=sys.stderr, flush=True)
+
+
+@contextmanager
+def deadline(seconds=180):
+    # A stuck driver can also block cleanup. Dump all stacks and end the disposable container.
+    faulthandler.dump_traceback_later(seconds, exit=True)
+    try:
+        yield
+    finally:
+        faulthandler.cancel_dump_traceback_later()
 
 
 class FastClock:
@@ -147,6 +159,7 @@ class Studio:
             flow.reset()
         return flow, args, rx.App(self.screen, flow, self.job.serve, self.job.user, self.pw)
 
+    @deadline()
     def dry(self, url, seed, times, patience):
         """Play the flow fast and unrecorded. Returns (marks, actions, problem)."""
         flow, args, app = self.begin(url, seed, times < 12)
@@ -191,17 +204,20 @@ class Studio:
         shutil.rmtree(out, ignore_errors=True)
         out.mkdir(parents=True)
         pace = self.screen.pace
-        flow, args, app = self.begin(url, seed, True)
+        with deadline():
+            flow, args, app = self.begin(url, seed, True)
         stage(f"take: app started, pace {pace}")
         if pace != 1:
             hi.time = record.time = FastClock(1 / pace)
         try:
             with rx.X11Hand(seed, args.speed, args.habits, args.strokes) as hand:
-                ui = app.open(hand, out, 10)
+                with deadline():
+                    ui = app.open(hand, out, 10)
                 stage("take: page ready")
                 watch = WindowWatch(getattr(flow, "WINDOWS", []))
                 try:
-                    got = rx.perform(self.screen, ui, flow, args, out)
+                    with deadline(180 + pace * qc.LENGTH[1]):
+                        got = rx.perform(self.screen, ui, flow, args, out)
                 except Exception as e:
                     traceback.print_exc()
                     return {"name": name, "seed": seed, "out": out, "repeats": 999, "checks": [("flow held", False, "flow", where(e, args.flow))]}
@@ -211,7 +227,8 @@ class Studio:
                 log, trail, shapes = hand.log, hand.trail, track.shapes_of(hand.cursors)
         finally:
             hi.time = record.time = time
-            app.close()
+            with deadline():
+                app.close()
         stage("take: closed")
         if not last and (at := finish.doomed(got.raw, got.start, got.length, args.fps, trail, pace)):
             return {"name": name, "seed": seed, "pace": pace, "out": out, "repeats": 999,
@@ -229,6 +246,7 @@ class Studio:
         return {"name": name, "seed": seed, "pace": pace, "out": out, "checks": checks, "repeats": sum(n for _, n in facts["repeats"]),
                 "facts": facts, "marks": got.marks, "pictures": pictures}
 
+    @deadline()
     def close(self):
         if self.pw:
             self.pw.stop()
@@ -273,7 +291,8 @@ def sheet(pictures, marks, area, path):
 
 def run(job):
     """The verdict as a dict."""
-    studio = Studio(job)
+    with deadline():
+        studio = Studio(job)
     try:
         if job.look:
             return look(studio)
@@ -350,6 +369,7 @@ def verdict(job, taken, good):
     return got
 
 
+@deadline()
 def look(studio):
     """A picture of the app as the flow finds it, and the controls by name."""
     flow, args, app = studio.begin(studio.job.targets[0][1], studio.job.seed, True)

@@ -92,6 +92,51 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(verdict["takes"][-1]["repeats"], [])
         self.assertTrue((self.out / "clip.mp4").stat().st_size and (self.out / "sheet.png").stat().st_size)
 
+    def test_wrong_startup_page(self):
+        """Simulate a launcher that opens a different HTTP page."""
+        flow = self.flow("stock.py", more='''
+def reset():
+    import record_x11 as rx
+    original = rx.App._run
+
+    def launch(self, *cmd, **kwargs):
+        if "--remote-debugging-port=0" in cmd:
+            rx.App._run = original
+            cmd = (*cmd[:-1], "http://localhost:8000/missing")
+        original(self, *cmd, **kwargs)
+
+    rx.App._run = launch
+
+
+def prepare(ui):
+    assert ui.page.url == URL, ui.page.url
+    assert {p.url for p in ui.page.context.pages} == {URL, "chrome://bookmarks/", "chrome://downloads/"}
+    assert ui.page.evaluate("document.hasFocus()")
+    ui.page.wait_for_selector("#rows tr")
+''')
+        code, lines, _ = self.clip(flow, "--dry", "--url", str(APPS / "stock/index.html"))
+        self.assertEqual(code, 0, lines)
+
+    def test_stuck_prepare(self):
+        """Page.evaluate can outlive the page's default timeout."""
+        flow = self.flow("stock.py", more='''
+def prepare(ui):
+    import faulthandler
+    from pathlib import Path
+    if not Path("/tmp/retry").exists():
+        Path("/tmp/retry").touch()
+        # Shorten the real watchdog for the second dry run.
+        arm = faulthandler.dump_traceback_later
+        faulthandler.dump_traceback_later = lambda seconds, **kw: arm(20, **kw)
+        raise RuntimeError("retry")
+    ui.page.evaluate("new Promise(resolve => setTimeout(resolve, 45000))")
+''')
+        code, lines, _ = self.clip(flow, "--dry", "--url", str(APPS / "stock/index.html"))
+        self.assertEqual(code, 4, lines)
+        log = (self.out / "clip.log").read_text(errors="replace")
+        self.assertIn("Timeout (", log)
+        self.assertEqual(log.count("Running flow.prepare"), 2, log)
+
     def test_pair(self):
         code, lines, _ = self.clip(FLOWS / "cart.py", "--before", str(APPS / "cart/before/index.html"), "--after", str(APPS / "cart/after/index.html"))
         self.assertEqual(code, 0, lines)

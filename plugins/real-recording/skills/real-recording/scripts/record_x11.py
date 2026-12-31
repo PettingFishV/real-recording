@@ -12,6 +12,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -246,7 +247,7 @@ class App:
             self._run(browser, env=screen.env, *[f"--user-data-dir={self.profile}", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check",
                       "--no-sandbox", "--test-type", "--lang=en-US", "--start-maximized", "--password-store=basic", "--disable-gpu", "--enable-unsafe-swiftshader",  # WebGL, drawn by the CPU
                       f"--load-extension={browser_profile(self.profile)}", "--allow-browser-signin=false", f"--force-device-scale-factor={self.scale}",
-                      "--disable-features=Translate", self.web])
+                      "--disable-features=Translate", "about:blank"])
         elif hasattr(flow, "LAUNCH"):
             # Some programs show a warning when root runs them. Its own home: no settings from an earlier run.
             who, env = [], dict(screen.env)
@@ -278,7 +279,9 @@ class App:
             port = wait_for("DevTools port", lambda: (Path(self.profile) / "DevToolsActivePort").read_text().split()[0], 40)
             self.browser = self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
             context = self.browser.contexts[0]
-            page = wait_for("page", lambda: next((p for p in context.pages if p.url.startswith("http")), None), 40)
+            # A launcher's first HTTP tab need not be the flow. Navigate once and allow redirects.
+            page = wait_for("page", lambda: next(iter(context.pages), None), 40)
+            page.goto(self.web, wait_until="domcontentloaded", timeout=40000)
             for url in ("chrome://bookmarks/", "chrome://downloads/"):
                 context.new_page().goto(url, wait_until="commit")
             page.bring_to_front()
@@ -288,7 +291,9 @@ class App:
         ui.widgets = self.widgets
         hand.put(w // 2, h // 2)
         if hasattr(self.flow, "prepare"):
+            print("Running flow.prepare", file=sys.stderr, flush=True)
             self.flow.prepare(ui)
+        print("Calibrating pointer", file=sys.stderr, flush=True)
         hand.bounds = 0, 0, w, h
         ui.calibrate()
         ui.start_pointer(self.flow)

@@ -129,6 +129,7 @@ def play(docker, tag, args, network, files, log):
         threading.Thread(target=lambda: (p.stdin.write(data), p.stdin.close()), daemon=True).start()
         for line in p.stderr:
             log.write(line)
+            log.flush()
             if line.startswith(b"> "):
                 print(line[2:].decode(errors="replace").rstrip(), flush=True)
         reader.join()
