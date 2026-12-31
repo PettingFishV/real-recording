@@ -101,10 +101,10 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     small = _clip(1 - (size - 16) / 36, 0, 1)
     draw = rng.random()
     far = _clip((dist - 450) / 250, 0, 1)
-    if loose or dist < SHORT_MOVE or draw < _odds((0.43 - 0.27 * small) * (1 - 0.22 * far), own["hit"]):
+    if loose or dist < SHORT_MOVE or draw < _odds((0.58 - 0.30 * small) * (1 - 0.22 * far), own["hit"]):
         fixes = 0  # larger targets land in one stroke more often; small ones still correct
     else:
-        most = 0.88 - 0.12 * small
+        most = 0.90 - 0.10 * small
         fixes = 1 if draw < (most if own["two"] == 1 else 1 - _odds(1 - most, own["two"])) else 2
     ends, legs, t, overshot = [], [], 0.0, False
     if fixes:
@@ -170,14 +170,15 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
                     bend = -bend
             bend0 = bend
         else:
-            # Overshoots blend in a smooth U/J arc; undershoots pause briefly on ~20% of fixes and overlap the rest.
+            # Overshoots blend in a smooth U/J arc; undershoots overlap deeply into a soft shoulder without an in-flight dead stop.
             if i == 1:
                 if overshot:
                     a = t - rng.uniform(0.24, 0.34) * dur0
                     d = (0.112 + 0.024 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.85, 1.18)
                 else:
-                    a = t + rng.uniform(0.06, 0.16) if (fixes and rng.random() < 0.24) else t - rng.uniform(0.06, 0.26) * dur0
-                    d = (0.085 + 0.024 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.82, 1.22)
+                    blend = min(1.0, own["hit"] ** 0.5)
+                    a = t - rng.uniform(0.24, 0.42) * dur0 * blend
+                    d = (0.085 + 0.024 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.76, 1.30)
             else:
                 a = t + rng.uniform(-0.01, 0.065)
                 d = (0.072 + 0.018 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.82, 1.22)
@@ -185,9 +186,10 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             if i == 1 and overshot:
                 sign = 1 if bend0 > 0 else (-1 if bend0 < 0 else rng.choice((-1, 1)))
                 bend = sign * rng.uniform(0.14, 0.20)
+                skew = rng.uniform(0.75, 1.0)
             else:
                 bend = _clip(rng.gauss(0, 0.08), -0.16, 0.16)
-            skew = rng.uniform(0.75, 1.0)
+                skew = rng.uniform(0.68, 1.0)
         legs.append([a * scale, b * scale, bx - ax, by - ay, bend, skew, rng.uniform(0.75, 1.35)])
         ax, ay, t = bx, by, b
     # Small, correlated changes of pace and direction vanish at both ends.

@@ -5,6 +5,7 @@ import math
 import random
 import shutil
 import statistics
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -29,7 +30,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "50cec0b4df9d55e3")
+        self.assertEqual(digest(motion(7)), "a761adfc7beab997")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -45,8 +46,8 @@ class PlanTest(unittest.TestCase):
             changes = [b[0] for a, b in zip(plan, plan[1:])
                        if tuple(map(round, a[1:])) != tuple(map(round, b[1:]))]
             self.assertLess(max(b - a for a, b in zip(changes, changes[1:])), 0.3)
-        self.assertTrue(0.30 <= statistics.mean(m["corrections"] > 0 for m in shapes) <= 0.60)
-        self.assertTrue(26 <= statistics.median(m["peak_at"] for m in shapes) <= 42)
+        self.assertTrue(0.08 <= statistics.mean(m["corrections"] > 0 for m in shapes) <= 0.25)
+        self.assertTrue(26 <= statistics.median(m["peak_at"] for m in shapes) <= 44)
 
     def test_distance_scaling_peak_speed_and_mixed_pauses(self):
         """Throw duration scales gently with distance; peak speeds stay human; pauses mix overlap and brief stops."""
@@ -91,10 +92,10 @@ class PlanTest(unittest.TestCase):
             self.assertLessEqual(statistics.median(vmaxs), 7500)
             self.assertLessEqual(sorted(max_steps)[int(0.95 * len(max_steps))], 145)
         self.assertTrue(med_dur[300] < med_dur[650] < med_dur[930] < med_dur[1100])
-        self.assertTrue(0.28 <= statistics.median(all_tpk) <= 0.42)
-        self.assertTrue(2.0 <= statistics.median(all_ratio) <= 3.5)
-        self.assertTrue(0.15 <= statistics.mean(all_z3) <= 0.45)
-        self.assertGreater(max(pause_ms) - min(pause_ms), 60)
+        self.assertTrue(0.28 <= statistics.median(all_tpk) <= 0.45)
+        self.assertTrue(1.9 <= statistics.median(all_ratio) <= 3.5)
+        self.assertTrue(0.03 <= statistics.mean(all_z3) <= 0.12)
+        self.assertLessEqual(max(pause_ms), 110)
         # Fast flow scale (0.78) at 1100 px stays within 275-325 ms throw, <=7000 px/s median, <=135 px p95 step.
         rng = random.Random(42)
         throws, vmaxs, max_steps = [], [], []
@@ -117,6 +118,50 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(275 <= statistics.median(throws) <= 325)
         self.assertLessEqual(statistics.median(vmaxs), 7000)
         self.assertLessEqual(sorted(max_steps)[int(0.95 * len(max_steps))], 135)
+
+    def test_blended_corrections_no_inflight_dead_stops(self):
+        """Non-overshoot leg 1 overlaps leg 0, cutting 3-frame dead stops and deep bimodal valleys."""
+        z3, bimodal, shape_corr = [], [], []
+        for dist in (200, 400, 650, 950, 1150):
+            for s in range(200):
+                pts = hi.plan_move(random.Random(1000 * dist + s), 200, 300, 200 + dist, 300, size=40, scale=0.78)
+                shape_corr.append(hi.shape(pts)["corrections"] > 0)
+                t_end = pts[-1][0]
+                n60 = max(1, int(math.ceil(t_end * 60)))
+                s60, j = [], 0
+                for k in range(n60 + 1):
+                    tk = k / 60.0
+                    while j < len(pts) - 2 and pts[j + 1][0] < tk:
+                        j += 1
+                    (ta, ax, ay), (tb, bx, by) = pts[j], pts[j + 1]
+                    u = max(0.0, min(1.0, (tk - ta) / max(tb - ta, 1e-9)))
+                    s60.append((round(ax + (bx - ax) * u), round(ay + (by - ay) * u)))
+                steps = [math.hypot(s60[i][0] - s60[i - 1][0], s60[i][1] - s60[i - 1][1]) for i in range(1, len(s60))]
+                nz = [i for i, v in enumerate(steps) if v > 0]
+                steps = steps[nz[0]:nz[-1] + 1]
+                pk = max(range(len(steps)), key=steps.__getitem__)
+                best_z = cur_z = 0
+                for v in steps[pk:]:
+                    if v == 0:
+                        cur_z += 1
+                        best_z = max(best_z, cur_z)
+                    else:
+                        cur_z = 0
+                z3.append(best_z >= 3)
+                v_pk, min_v, deep = steps[pk], steps[pk], False
+                for v in steps[pk + 1:]:
+                    min_v = min(min_v, v)
+                    if min_v < 0.40 * v_pk and v >= 0.40 * v_pk:
+                        deep = True
+                        break
+                bimodal.append(deep)
+        self.assertLessEqual(statistics.mean(z3), 0.08)
+        self.assertLessEqual(statistics.mean(bimodal), 0.02)
+        self.assertLessEqual(statistics.mean(shape_corr), 0.18)
+        # Larger targets still land directly more often than small targets.
+        small_hit = statistics.mean(hi.shape(hi.plan_move(random.Random(s), 200, 300, 700, 300, size=16, scale=0.78))["corrections"] == 0 for s in range(300))
+        large_hit = statistics.mean(hi.shape(hi.plan_move(random.Random(s), 200, 300, 700, 300, size=60, scale=0.78))["corrections"] == 0 for s in range(300))
+        self.assertGreater(large_hit, small_hit)
 
     def test_bounds_curve_and_bow_cap(self):
         """Full sampled curves stay inside bounds without bottom scraping, and long bows stay capped."""
@@ -236,18 +281,99 @@ class PlanTest(unittest.TestCase):
         hand = mock.Mock(rng=random.Random(3), at=(20, 30), strokes=None)
         hand.now.return_value = 0
         ui = record.Ui(hand, mock.Mock(), mock.Mock(left=0, top=0), None)
-        ui.read(0.45, 0.45)
+        ui.read(0.25, 0.25)
         hand.follow.assert_not_called()
         for _ in range(200):
-            ui.read(0.55, 0.55)
-        self.assertTrue(65 <= hand.follow.call_count <= 105)
+            ui.read(0.35, 0.35)
+        self.assertTrue(115 <= hand.follow.call_count <= 165)
         for call in hand.follow.call_args_list:
-            self.assertTrue(1 <= math.dist(call.args[0][-1][1:], hand.at) <= 4)
+            plan = call.args[0]
+            self.assertIn(len(plan), (3, 4))
+            self.assertTrue(0.18 <= plan[-1][0] <= 0.34)
+            self.assertTrue(1 <= math.dist(plan[-1][1:], hand.at) <= 5)
         hand.follow.reset_mock()
         ui.page.evaluate.return_value = False
         for _ in range(30):
             ui.read(2, 2)
         hand.follow.assert_not_called()
+
+    def test_same_place_allows_chrome_and_handles_evaluate_error(self):
+        hand = mock.Mock(rng=random.Random(5), at=(90, 50), strokes=None)
+        hand.now.return_value = 0
+        page = mock.Mock()
+        ui = record.Ui(hand, page, mock.Mock(left=0, top=0), None)
+        ui.ox, ui.oy, ui.dpr = 0, 110, 1.0
+
+        # Evaluate error (e.g. Execution context destroyed during reload) returns False without crashing.
+        page.evaluate.side_effect = RuntimeError("Execution context was destroyed")
+        self.assertFalse(ui.same_place([(0, 90, 50), (0.2, 92, 52)]))
+        ui.read(1.0, 1.0)
+        hand.follow.assert_not_called()
+
+        # Verify the actual JS expression sent to page.evaluate for chrome vs page points.
+        captured = []
+        page.evaluate.side_effect = lambda js, spots: captured.append((js, spots)) or True
+        self.assertTrue(ui.same_place([(0, 90, 50), (0.2, 93, 52)]))
+        js, spots = captured[-1]
+        self.assertEqual(spots, [[90.0, -60.0], [93.0, -58.0]])
+        if shutil.which("node"):
+            script = (
+                "const fn = " + js + ";\n"
+                "global.window = { innerWidth: 1200, innerHeight: 800 };\n"
+                "const elA = { id: 'a' }, elB = { id: 'b' };\n"
+                "global.document = { elementFromPoint: (x, y) => (x < 0 || y < 0 || x >= 1200 || y >= 800) ? null : (x < 500 ? elA : elB) };\n"
+                "const out = {\n"
+                "  chrome: fn([[90, -60], [93, -58]]),\n"
+                "  cross: fn([[90, -2], [90, 2]]),\n"
+                "  same: fn([[100, 100], [104, 102]]),\n"
+                "  diff: fn([[499, 100], [501, 100]]),\n"
+                "};\n"
+                "console.log(JSON.stringify(out));\n"
+            )
+            r = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+            res = json.loads(r.stdout)
+            self.assertEqual(res, {"chrome": True, "cross": False, "same": True, "diff": False})
+
+    def test_wait_until_drifts_only_after_threshold_and_skips_errors(self):
+        clock = [0.0]
+        hand = mock.Mock(rng=random.Random(7), at=(120, 60), strokes=None)
+
+        def fake_wait(lo, hi=None):
+            clock[0] += lo if hi is None else 0.5 * (lo + hi)
+
+        def fake_follow(plan, **kw):
+            clock[0] += plan[-1][0]
+            hand.at = (round(plan[-1][1]), round(plan[-1][2]))
+
+        hand.wait.side_effect = fake_wait
+        hand.follow.side_effect = fake_follow
+        page = mock.Mock()
+        page.evaluate.return_value = True
+        ui = record.Ui(hand, page, mock.Mock(left=0, top=0), None)
+
+        with mock.patch.object(record.time, "perf_counter", lambda: clock[0]):
+            # Short wait (< 0.6 s): no drift and no evaluate calls.
+            clock[0] = 0.0
+            self.assertTrue(ui.wait_until(lambda: clock[0] >= 0.45, timeout=5, settle=(0.1, 0.1)))
+            hand.follow.assert_not_called()
+            page.evaluate.assert_not_called()
+
+            # Long wait (> 0.6 s): drifts 2-5 px and stays within 6 px of starting spot.
+            clock[0] = 0.0
+            start_at = hand.at = (120, 60)
+            self.assertTrue(ui.wait_until(lambda: clock[0] >= 3.0, timeout=10, settle=(0.1, 0.1)))
+            self.assertGreaterEqual(hand.follow.call_count, 2)
+            for call in hand.follow.call_args_list:
+                plan = call.args[0]
+                self.assertTrue(2 <= math.dist(plan[0][1:], plan[-1][1:]) <= 5)
+                self.assertLessEqual(math.dist(start_at, plan[-1][1:]), 6.01)
+
+            # Evaluate errors during wait_until are skipped without aborting the wait.
+            hand.follow.reset_mock()
+            page.evaluate.side_effect = RuntimeError("Execution context was destroyed")
+            clock[0] = 0.0
+            self.assertTrue(ui.wait_until(lambda: clock[0] >= 2.0, timeout=10, settle=(0.1, 0.1)))
+            hand.follow.assert_not_called()
 
     def test_type_nudge_is_opt_in(self):
         hand = object.__new__(hi.Hand)

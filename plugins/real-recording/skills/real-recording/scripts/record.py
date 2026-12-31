@@ -186,10 +186,29 @@ class Ui:
 
     def wait_until(self, condition, timeout=15, settle=(0.25, 0.45)):
         """Poll condition() (read state only), then pause briefly. Returns its value."""
-        end = time.perf_counter() + timeout
+        start = time.perf_counter()
+        end = start + timeout
+        next_drift = start + 0.6
+        anchor = self.hand.at
         while not (got := condition()):
-            if time.perf_counter() > end:
+            now = time.perf_counter()
+            if now > end:
                 raise RuntimeError(f"still waiting after {timeout} s")
+            if now >= next_drift:
+                if anchor is None and self.hand.at:
+                    anchor = self.hand.at
+                if self.hand.at and self.page and self.hand.rng.random() < 0.55:
+                    if self.hand.strokes:
+                        plan = self.hand.bounds and self.hand.strokes.fidget(self.hand.rng, *self.hand.at, self.hand.bounds)
+                        real = True
+                    else:
+                        plan = self._drift_plan(4, 25, anchor=anchor)
+                        real = False
+                    if plan and self.same_place(plan):
+                        self.hand.follow(plan, **({"real": True} if real else {}))
+                        next_drift = time.perf_counter() + self.hand.rng.uniform(0.42, 0.58)
+                        continue
+                next_drift = time.perf_counter() + self.hand.rng.uniform(0.42, 0.58)
             self.hand.wait(0.05)
         self.hand.wait(*settle)
         return got
@@ -236,19 +255,35 @@ class Ui:
     def scroll(self, notches):
         self.hand.scroll(notches)
 
+    def _drift_plan(self, lo_sq=1, hi_sq=25, anchor=None, max_radius=6):
+        """Short 2-3 step whole-pixel drift over 0.18-0.34 s."""
+        hand = self.hand
+        x, y = hand.at
+        steps = [(a, b) for a in range(-5, 6) for b in range(-5, 6)
+                 if lo_sq <= a * a + b * b <= hi_sq
+                 and (anchor is None or (x + a - anchor[0]) ** 2 + (y + b - anchor[1]) ** 2 <= max_radius * max_radius)]
+        if not steps:
+            return None
+        dx, dy = hand.rng.choice(steps)
+        total = hand.rng.uniform(0.18, 0.34)
+        if hand.rng.random() < 0.45 and dx * dx + dy * dy >= 4:
+            t1 = total * hand.rng.uniform(0.28, 0.42)
+            t2 = total * hand.rng.uniform(0.62, 0.78)
+            return [(0, x, y), (t1, x + round(dx / 3), y + round(dy / 3)),
+                    (t2, x + round(2 * dx / 3), y + round(2 * dy / 3)), (total, x + dx, y + dy)]
+        return [(0, x, y), (total * hand.rng.uniform(0.35, 0.55), x + round(dx / 2), y + round(dy / 2)),
+                (total, x + dx, y + dy)]
+
     def read(self, lo=0.8, hi=1.2):
-        """Give the viewer time to read. A small shift must stay over the same element."""
+        """Give the viewer time to read. A small shift must stay over the same element or outside the page."""
         hand = self.hand
         duration = hand.rng.uniform(lo, hi)
         end = hand.now() + duration
         if not hand.strokes:
-            if duration >= 0.5 and hand.at and self.page and hand.rng.random() < 0.42:
-                hand.wait(0.30 * duration, 0.55 * duration)
-                x, y = hand.at
-                dx, dy = hand.rng.choice([(a, b) for a in range(-4, 5) for b in range(-4, 5) if 1 <= a*a + b*b <= 16])
-                plan = [(0, x, y), (hand.rng.uniform(0.08, 0.15), x + round(dx / 2), y + round(dy / 2)),
-                        (hand.rng.uniform(0.18, 0.34), x + dx, y + dy)]
-                if self.same_place(plan):
+            if duration >= 0.30 and hand.at and self.page and hand.rng.random() < 0.70:
+                hand.wait(0.22 * duration, 0.45 * duration)
+                plan = self._drift_plan(1, 25)
+                if plan and self.same_place(plan):
                     hand.follow(plan)
             return hand.wait(max(0, end - hand.now()))
         hand.wait(0.3, 0.6)
@@ -259,11 +294,18 @@ class Ui:
             hand.wait(left)
 
     def same_place(self, plan):
-        """Whether the pointer stays over one element all the way, so that the shift triggers nothing."""
+        """Whether the pointer stays over one element all the way, or entirely outside the page viewport."""
         if not self.page:
             return False
         spots = [[(x - self.ox) / self.dpr, (y - self.oy) / self.dpr] for _, x, y in plan]
-        return self.page.evaluate("s => { const e = s.map(p => document.elementFromPoint(...p)); return !!e[0] && e.every(x => x === e[0]) }", spots)
+        try:
+            return bool(self.page.evaluate(
+                "s => { const out = p => p[0] < 0 || p[1] < 0 || p[0] >= window.innerWidth || p[1] >= window.innerHeight; "
+                "if (s.every(out)) return true; "
+                "const e = s.map(p => document.elementFromPoint(...p)); return !!e[0] && e.every(x => x === e[0]); }",
+                spots))
+        except Exception:
+            return False
 
 
 def load_flow(path):

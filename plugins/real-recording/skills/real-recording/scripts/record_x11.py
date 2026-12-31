@@ -385,7 +385,7 @@ class CursorWatch(threading.Thread):
     def run(self):
         while self.going:
             X11Hand.snap(self.eye)
-            time.sleep(0.012)
+            time.sleep(0.030)
         self.eye.d.close()
 
     def stop(self):
