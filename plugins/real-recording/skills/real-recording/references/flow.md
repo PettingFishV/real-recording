@@ -28,7 +28,7 @@ The app is started afresh for the dry run and for every take. State outside the 
 | `ui.type(text, fixes=(1, 2), ...)` | `fixes` = how many corrections the viewer sees. `park=target` first moves the pointer clear of the text, loosely. `wpm` overrides the preset; `typo`, `retype`, `think` go to human-typing |
 | `ui.type(text, paste_code=True)` | pastes code identifiers from the clipboard instead of typing them. Off by default: on video a paste looks like a jump |
 | `ui.scroll(notches)` | wheel in uneven bursts that end in single notches; positive goes down. Assert afterwards that what the viewer should see is inside the pane. Move the pointer over the pane first |
-| `ui.read(lo, hi)` | pointer still while the viewer reads; 0.8-1.2 s by default |
+| `ui.read(lo, hi)` | the pointer can shift slightly within the same element while the viewer reads; 0.8-1.2 s by default |
 | `ui.hand.hotkey("ctrl", "s")` | key chord, modifiers down first and up last |
 | `ui.widget(name, role, nth=0)` | a control of a Linux program by accessible name and role, usable as a target; `.text()`, `.checked()`, `.count()` read it. A program without an accessibility tree: `(x, y, w, h)` in window px |
 

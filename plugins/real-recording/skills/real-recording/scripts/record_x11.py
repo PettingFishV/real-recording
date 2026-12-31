@@ -6,6 +6,7 @@ Same flow files, planners and output as record.py. Nobody else uses the display,
 wait and no input guard. --serve starts the app first and waits until the flow's URL answers.
 Needs Xvfb, openbox, ffmpeg, chromium, xclip, node, a cursor theme; Python: playwright, python-xlib, numpy.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -203,6 +204,31 @@ class Screen:
             self.running.remove(p)
 
 
+def browser_profile(home):
+    """Disposable bookmarks and a permission-free scratch pad. No external tabs or account."""
+    profile = Path(home) / "Default"
+    profile.mkdir()
+    pad = Path(home) / "Notes"
+    pad.mkdir()
+    (pad / "manifest.json").write_text(json.dumps({
+        "manifest_version": 3, "name": "Notes", "version": "1.0", "action": {"default_popup": "notes.html"}}))
+    (pad / "notes.html").write_text('<textarea autofocus rows="12" cols="36"></textarea><script src="notes.js"></script>')
+    (pad / "notes.js").write_text('const pad = document.querySelector("textarea"); pad.value = localStorage.note || ""; '
+                                  'pad.oninput = () => localStorage.note = pad.value;')
+    # Chromium names unpacked extensions after the first 128 bits of the path hash.
+    ident = hashlib.sha256(os.fsencode(pad)).hexdigest()[:32].translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
+    prefs = {"bookmark_bar": {"show_on_all_tabs": True}, "extensions": {"pinned_extensions": [ident]},
+             "profile": {"avatar_index": 14}}
+    (profile / "Preferences").write_text(json.dumps(prefs))
+    roots = {k: {"type": "folder", "name": k, "id": str(i), "children": []}
+             for i, k in enumerate(("bookmark_bar", "other", "synced"), 1)}
+    for i, (name, url) in enumerate((("Calendar", "calendar.google.com"), ("Drive", "drive.google.com"),
+                                      ("GitHub", "github.com"), ("Docs", "docs.google.com")), 4):
+        roots["bookmark_bar"]["children"].append({"type": "url", "id": str(i), "name": name, "url": f"https://{url}/"})
+    (profile / "Bookmarks").write_text(json.dumps({"version": 1, "roots": roots}))
+    return pad
+
+
 class App:
     """The flow's program on a Screen: starts at once, open() waits until it can be used."""
     BEHIND = "nice", "-n", "10"  # a repaint of the whole page can block the X server for a frame, less so from behind
@@ -219,7 +245,7 @@ class App:
             browser = shutil.which("chromium") or shutil.which("google-chrome")
             self._run(browser, env=screen.env, *[f"--user-data-dir={self.profile}", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check",
                       "--no-sandbox", "--test-type", "--lang=en-US", "--start-maximized", "--password-store=basic", "--disable-gpu", "--enable-unsafe-swiftshader",  # WebGL, drawn by the CPU
-                      "--disable-extensions", "--allow-browser-signin=false", f"--force-device-scale-factor={self.scale}",
+                      f"--load-extension={browser_profile(self.profile)}", "--allow-browser-signin=false", f"--force-device-scale-factor={self.scale}",
                       "--disable-features=Translate", self.web])
         elif hasattr(flow, "LAUNCH"):
             # Some programs show a warning when root runs them. Its own home: no settings from an earlier run.
@@ -244,6 +270,8 @@ class App:
         self.title = maximise(hand.d)
         page = None
         if self.web:
+            if shutil.which("tint2"):
+                self._run("tint2", env=self.screen.env)
             if not self.pw:
                 from playwright.sync_api import sync_playwright
                 self.pw = sync_playwright().start()
@@ -251,6 +279,9 @@ class App:
             self.browser = self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
             context = self.browser.contexts[0]
             page = wait_for("page", lambda: next((p for p in context.pages if p.url.startswith("http")), None), 40)
+            for url in ("chrome://bookmarks/", "chrome://downloads/"):
+                context.new_page().goto(url, wait_until="commit")
+            page.bring_to_front()
             if patience:
                 page.set_default_timeout(patience * 1000)
         ui = X11Ui(hand, page, SimpleNamespace(left=0, top=0, right=w, bottom=h), out)
@@ -260,8 +291,7 @@ class App:
             self.flow.prepare(ui)
         hand.bounds = 0, 0, w, h
         ui.calibrate()
-        if hasattr(self.flow, "START"):
-            hand.put(*ui.aim(self.flow.START)[:2])
+        ui.start_pointer(self.flow)
         return ui
 
     def close(self):

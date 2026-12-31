@@ -4,14 +4,9 @@ Every move and every key is planned before it is played. The plan depends only o
 
 ## The pointer
 
-A longer move has two parts, like a person's:
+With `fast`, speed and direction vary slightly along the curve. Moves under 120 px take one stroke. Most longer moves also land directly. Occasional corrections begin while the pointer slows down. Drags are slower and straighter.
 
-1. A fast, slightly curved throw that lands beside the target. It takes about 0.2 s at any distance, because far targets are reached by going faster. The landing error grows with the distance, and most throws fall short.
-2. Slower corrections: usually one, sometimes two, sometimes none. A small target takes longer. When the correction turns off to the side, it starts before the throw has ended, so the path bends instead of making a corner.
-
-Moves under 120 px are one stroke. A click comes after a short pause, on a point near the middle of the target and rarely on its exact centre. While dragging, the pointer moves slower and straighter, because a wide curve would select other text.
-
-There is no added tremor. At 60 fps it only shows as jitter. This is the preset, `fast`; with your own recordings see [below](#like-you---speed-me).
+On a single click inside a target at least 14 px across in both dimensions, there is a 26% chance of pressing during the last 1-2 px. Double clicks and exact coordinates settle first. While reading a page the pointer may shift 1-3 px within one element.
 
 ## The speeds
 
@@ -19,11 +14,11 @@ There is no added tremor. At 60 fps it only shows as jitter. This is the preset,
 
 | | `fast` (default) |
 | --- | --- |
-| Move of 150-350 px | 504 ms (336-680) |
-| Move of 350-700 px | 560 ms (408-728) |
-| Move of 700-1200 px | 592 ms (440-760) |
-| Moves of 350-700 px with 0 / 1 / 2 or more corrections | 25 / 60 / 16 % |
-| Pause before a click | 109 ms (67-183) |
+| Move of 150-350 px | 344 ms (288-408) |
+| Move of 350-700 px | 424 ms (352-520) |
+| Move of 700-1200 px | 496 ms (416-592) |
+| Moves of 350-700 px with 0 / 1 / 2 or more corrections | 80 / 18 / 2 % |
+| Pause for settled clicks, 350-700 px | 91 ms (50-169) |
 | Typing, first to last key | 95 wpm |
 
 Median and, in brackets, the 10th to 90th percentile of 4000 planned moves per row. `realrec measure` prints the whole table.
@@ -34,7 +29,7 @@ The speeds were set by eye and from a small log of real desktop mouse use. They 
 
 With recordings from `realrec learn`, no move is computed any more. Each one plays a stroke you once made, of about the same length and direction. It is mirrored where that is closer, and the few pixels missing at its end are spread along the way. Its timing, corrections, pause before the click and button time stay as they were. A stroke comes once per take, scrolling and double clicks use your gaps, and while the viewer reads, the pointer sometimes shifts a little inside the element it is on. Drags are planned. This needs 200 recorded clicks.
 
-Why not just fit the model to you? `realrec blind` asks a classifier to tell moves from your real ones, both as a 60 fps video shows them. 0.5 means it cannot, 1.0 that it always can. One person's recordings on two PCs:
+Why not just fit the model to you? `realrec blind` asks a classifier to tell moves from your real ones, both as a 60 fps video shows them. 0.5 means it cannot, 1.0 that it always can. Earlier preset, one person on two PCs:
 
 | Moves | 410 recorded clicks | 1713 recorded clicks |
 | --- | --- | --- |
@@ -48,7 +43,7 @@ Until there are 200 clicks, and with `--profile`, the profile changes 21 numbers
 
 ## Typing
 
-The key plan comes from [human-typing](https://github.com/PettingFishV/human-typing) 0.2.0, which is included, unchanged, as one file. It gives each key its own delay and hold time. Keys overlap, words start slower than they continue, and some letters go wrong and are fixed with Backspace. RealRecording then shortens the long thinking pauses and scales the whole plan to the speed above, corrections included. Over 60 plans of 12 different sentences, 4.4% of the keys were Backspace and 24% of the key pairs overlapped.
+The key plan comes from [human-typing](https://github.com/PettingFishV/human-typing) 0.2.0, which is included, unchanged, as one file. It gives each key its own delay and hold time. Keys overlap, words start slower than they continue, and some letters go wrong and are fixed with Backspace. RealRecording then shortens the long thinking pauses and scales the whole plan to the speed above, corrections included. Consecutive keys on one QWERTY finger have a minimum gap drawn from 115-140 ms. Slips favour nearby letters on other fingers.
 
 `fixes=(lo, hi)` picks a plan with that many corrections, so that a clip does not show three typos by chance. `wpm`, `typo`, `retype` and `think` can be set per call.
 

@@ -80,11 +80,10 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     small = _clip(1 - (size - 20) / 60, 0, 1)
     draw = rng.random()
     far = _clip((dist - 450) / 250, 0, 1)
-    if loose or dist < SHORT_MOVE or draw < _odds((0.14 - 0.08 * small) * (1 - 0.85 * far), own["hit"]):
-        fixes = 0  # a long throw seldom hits at once
+    if loose or dist < SHORT_MOVE or draw < _odds(0.84 - 0.05 * small - 0.03 * far, own["hit"]):
+        fixes = 0
     else:
-        most = 0.80 - 0.14 * small
-        fixes = 1 if draw < (most if own["two"] == 1 else 1 - _odds(1 - most, own["two"])) else 2
+        fixes = 1 + (rng.random() < _odds(0.08, own["two"]))
     ends, legs, t = [], [], 0.0
     if fixes:
         # The miss scatters around the target and grows with distance; most throws fall short.
@@ -103,42 +102,44 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             drift, turn = rng.uniform(8, 24), math.atan2(dy, dx) + rng.gauss(0, 0.7)
             ends.append((x1 - drift * math.cos(turn), y1 - drift * math.sin(turn)))
     ends.append((x1, y1))
-    ax, ay, heading = x0, y0, 0.0
+    ax, ay = x0, y0
     for i, (bx, by) in enumerate(ends):
         span = math.hypot(bx - ax, by - ay)
         if i == 0:
             a, b = 0.0, first
             wide = max(1, own["bend"])
             bend = _clip(rng.gauss(0, 0.1 * own["bend"]), -0.19 * wide, 0.19 * wide) / care if dist >= SHORT_MOVE else rng.gauss(0, 0.02)
-            skew = (rng.uniform(0.72, 0.92) if fixes else rng.uniform(0.56, 0.7)) * own["skew"]
+            skew = rng.uniform(0.72, 0.84) * own["skew"]
             if len(ends) > 1:
                 # Arc towards the side from which the correction continues, not away from it.
                 swing = _turn(math.atan2(y1 - by, x1 - bx), math.atan2(by - ay, bx - ax))
                 if abs(swing) < math.pi / 2 and bend * swing > 0:
                     bend = -bend
-            heading = math.atan2(by - ay, bx - ax) - math.atan(math.pi * bend)
         else:
-            # From overlapping the end of the stroke before to a short hesitation.
-            a = t + (rng.uniform(-0.05, 0.16) if i == 1 else rng.uniform(-0.03, 0.06))
-            corner = abs(_turn(math.atan2(by - ay, bx - ax), heading))
-            # Somebody who seldom hits at once (hit under 1) also stops more clearly before correcting.
-            stops = max(0, 1 - own["hit"])
-            a += 0.06 * stops
-            if i == 1 and (loose or 0.35 < corner < 2.4) and not (stops and rng.random() < stops):
-                a = t - rng.uniform(0.3, 0.45) * first  # still moving: round the corner, do not stop in it
-            b = a + (0.27 if i == 1 else 0.14) * rng.uniform(0.8, 1.25) + 0.022 * math.log2(1 + span / size)
+            # Start the correction on the previous leg's braking arc.
+            a = t - min(0.035, (t - legs[-1][0] / scale) * rng.uniform(0.045, 0.085))
+            b = a + (0.19 if i == 1 else 0.12) * rng.uniform(0.8, 1.25) + 0.022 * math.log2(1 + span / size)
             bend, skew = _clip(rng.gauss(0, 0.08), -0.16, 0.16), rng.uniform(0.75, 1.0)
         legs.append((a * scale, b * scale, bx - ax, by - ay, bend, skew, rng.uniform(0.75, 1.35)))
         ax, ay, t = bx, by, b
     total = legs[-1][1]
-    out, n = [], max(2, math.ceil(total / TICK))
-    for i in range(n + 1):
-        t, x, y = total * i / n, x0, y0
+    # Small, correlated changes of pace and direction vanish at both ends.
+    phase, side = rng.uniform(0, math.tau), rng.uniform(0, math.tau)
+    waves = rng.uniform(3.5, 5.5) * math.tau
+    out, t = [], 0.0
+    while t < total:
+        x, y = x0, y0
         for a, b, lx, ly, bend, skew, apex in legs:
-            s = _ease(_clip((t - a) / (b - a), 0, 1) ** skew)
-            off = bend * math.sin(math.pi * s ** apex)
+            u = _clip((t - a) / (b - a), 0, 1)
+            envelope = math.sin(math.pi * u) ** 2
+            s = _ease((u + 0.006 * envelope * math.sin(waves * u + phase)) ** skew)
+            off = bend * math.sin(math.pi * s ** apex) + 0.002 * envelope * math.sin(waves * u + side)
             x, y = x + lx * s - ly * off, y + ly * s + lx * off
         out.append((t, x, y))
+        t += rng.uniform(0.003, 0.0055)
+    if total - out[-1][0] < 0.002:
+        out.pop()
+    out.append((total, x1, y1))
     return out
 
 
@@ -191,7 +192,7 @@ def _about(rng, middle, sigma, lo, hi, wide):
 
 
 def pause_before_click(rng, scale=1.0, habits=PLAIN):
-    return _about(rng, 0.11, 0.4, 0.055, 0.22, habits["dwell_spread"]) * scale * habits["dwell"]
+    return _about(rng, 0.092, 0.46, 0.032, 0.35, habits["dwell_spread"]) * scale * habits["dwell"]
 
 
 def button_hold(rng, habits=PLAIN):
@@ -218,9 +219,40 @@ def humantype_script():
     return str(Path(__file__).resolve().with_name("humantype.mjs"))
 
 
+FINGER = {ch: i for i, keys in enumerate(("1!qaz", "2@wsx", "3#edc", "4$5%rtfgvb",
+                                         "6^7&yuhjnm", "8*ik,<", "9(ol.>", "0)-_=+p[{]};:'\"/?", " "))
+          for ch in keys}
+
+
 def _one_finger(a, b):
-    """The next key waits until this one is up: the same key again, or after Backspace."""
-    return a["k"] == "back" or a["k"] == b["k"] and a.get("ch", "").lower() == b.get("ch", "").lower()
+    x, y = a.get("ch", "").lower(), b.get("ch", "").lower()
+    return a["k"] == "back" or (x and y and FINGER.get(x, x) == FINGER.get(y, y))
+
+
+def _slips(events, rng):
+    """Only change a neighbouring letter that will be erased, including delayed corrections."""
+    rows = ("qwertyuiop", "asdfghjkl", "zxcvbnm")
+    for i, e in enumerate(events):
+        if e["k"] != "back" or not i or events[i - 1]["k"] == "back":
+            continue
+        j = i
+        while j < len(events) and events[j]["k"] == "back":
+            j += 1
+        start = i - (j - i)
+        if start < 0 or j == len(events):
+            continue
+        wrong, right = events[start].get("ch", ""), events[j].get("ch", "")
+        ch = right.lower()
+        if not (wrong.isalpha() and ch.isalpha() and ch in FINGER and wrong.lower() != ch):
+            continue
+        row, col = next((r, line.index(ch)) for r, line in enumerate(rows) if ch in line)
+        prev = events[start - 1].get("ch", "").lower() if start else ""
+        near = [c for r, line in enumerate(rows) for k, c in enumerate(line)
+                if abs(r - row) <= 1 and abs(k - col + (r - row) * 0.4) <= 1
+                and FINGER[c] not in (FINGER[ch], FINGER.get(prev))]
+        if near and FINGER.get(wrong.lower()) in (FINGER[ch], FINGER.get(prev)):
+            replacement = rng.choice(near)
+            events[start]["ch"] = replacement.upper() if right.isupper() else replacement
 
 
 def set_pace(events, text, wpm, rng, habits=None):
@@ -244,6 +276,15 @@ def set_pace(events, text, wpm, rng, habits=None):
         e["gap"] = max(22, e["gap"] * factor)
         e["hold"] = max(28, e["hold"] * factor if not habits else
                         habits["hold"] * (e["hold"] / MODEL_HOLD) ** (habits["hold_spread"] / TYPED["hold_spread"]))
+    _slips(events, rng)
+    floors = [rng.uniform(115, 140) if _one_finger(a, b) else 22 for a, b in zip(events, events[1:])]
+    # Pay for finger travel from gaps with room to spare, preserving the requested prose speed.
+    gaps = list(zip(events[1:], floors))
+    cost = sum(max(0, floor - e["gap"]) for e, floor in gaps)
+    spare = sum(max(0, e["gap"] - floor) for e, floor in gaps)
+    share = min(1, cost / spare) if spare and len(typed) == len(events) else 0
+    for e, floor in gaps:
+        e["gap"] = floor + max(0, e["gap"] - floor) * (1 - share)
     if habits:
         _own_overlap(events, habits, rng)
     for a, b in zip(events, events[1:]):
@@ -492,25 +533,33 @@ class Hand:
     def note(self, k, **what):
         self.log.append({"k": k, "t": round(time.perf_counter() - self.t0, 3), **what})
 
-    def move(self, x, y, size=40, slow=1.0, care=1.0, loose=False):
+    def _move_plan(self, x, y, size, slow=1.0, care=1.0, loose=False):
         self.check()
         x0, y0 = self.at or cursor()
         # With the button down people steer; that is planned. Everything else is a stroke once made by hand.
         real = self.strokes and care == 1 and self.strokes.move(self.rng, x0, y0, x, y, self.bounds, loose)
         plan = real[0] if real else plan_move(self.rng, x0, y0, x, y, size, self.speed["mouse"] * slow, care, loose, self.mouse_habits)
-        self.follow(plan, **({"real": True} if real else {}))
-        return real[1] if real else None
+        return plan, real[1] if real else None
 
-    def follow(self, plan, **what):
+    def move(self, x, y, size=40, slow=1.0, care=1.0, loose=False):
+        plan, real = self._move_plan(x, y, size, slow, care, loose)
+        self.follow(plan, **({"real": True} if real else {}))
+        return real
+
+    def follow(self, plan, press_at=None, **what):
         self.note("move", **(shape(plan) or {}), **what)
+        move = self.log[-1]
         t0, late = time.perf_counter(), 0.0
-        for t, px, py in plan:
+        for i, (t, px, py) in enumerate(plan):
             _sleep_until(t0 + t)
             self.check()
             if (round(px), round(py)) != self.at:
                 self.put(px, py)
+            if i == press_at:
+                self.note("click", glide=True)
+                self.press()
             late = max(late, time.perf_counter() - t0 - t)
-        self.log[-1]["late"] = round(late * 1000)  # ms; the pointer stutters when the machine is busy
+        move["late"] = round(late * 1000)
 
     def press(self):
         self.check()
@@ -519,20 +568,36 @@ class Hand:
     def release(self):
         self._mouse(LEFT_UP)
 
-    def click(self, x, y, size=40, times=1):
-        real = self.move(x, y, size)
-        if real:
-            self.wait(min(real["dwell"], 400) / 1000)
-        else:
-            self.wait(pause_before_click(self.rng, self.speed["mouse"], self.mouse_habits))
-        self.note("click")
+    def click(self, x, y, size=40, times=1, glide=True):
+        plan, real = self._move_plan(x, y, size)
+        press_at = None
+        if not real:
+            # Dwell starts at the last visible pixel change.
+            end = round(x), round(y)
+            while len(plan) > 2 and tuple(map(round, plan[-2][1:])) == end:
+                plan.pop()
+            if glide and size >= 14 and times == 1 and self.rng.random() < 0.26:
+                for i in range(len(plan) - 2, 0, -1):
+                    if math.dist(end, tuple(map(round, plan[i][1:]))) > 2 or plan[-1][0] - plan[i][0] > 0.04:
+                        break
+                    press_at = i
+        self.follow(plan, press_at, **({"real": True} if real else {}))
+        if press_at is None:
+            self.wait(min(real["dwell"], 400) / 1000 if real else
+                      pause_before_click(self.rng, self.speed["mouse"], self.mouse_habits))
+            self.note("click")
         for i in range(times):
             if i and self.strokes:
                 self.wait(self.strokes.again(self.rng))
             elif i:
                 self.wait(0.08, 0.14)
-            self.press()
-            time.sleep(_clip(real["hold"] / 1000, 0.04, 0.2) if real else button_hold(self.rng, self.mouse_habits))
+            elapsed = 0
+            if press_at is None or i:
+                self.press()
+            else:
+                elapsed = plan[-1][0] - plan[press_at][0]
+            hold = _clip(real["hold"] / 1000, 0.04, 0.2) if real else button_hold(self.rng, self.mouse_habits)
+            time.sleep(max(0, hold - elapsed))
             self.release()
         self.wait(0.08, 0.18)  # the hand does not leave in the same instant
 
@@ -611,20 +676,7 @@ class Hand:
         finally:
             if saved is not None:
                 _clipboard(saved)
-        # The hand travels back to the mouse and shifts it a little on landing. After seconds of a
-        # still pointer it also gives the capture a lead-in: without one the next throw often loses frames.
-        self.wait(0.12, 0.22)
-        if self.at:
-            (x, y), turn, far = self.at, self.rng.uniform(0, 2 * math.pi), self.rng.uniform(4, 9)
-            t0, span = time.perf_counter(), self.rng.uniform(0.22, 0.3)
-            for i in range(1, 41):
-                _sleep_until(t0 + span * i / 40)
-                self.check()
-                s = _ease(i / 40)
-                to = round(x + far * math.cos(turn) * s), round(y + far * math.sin(turn) * s)
-                if to != self.at:
-                    self.put(*to)
-        self.wait(0.03, 0.08)
+        self.wait(0.14, 0.36)
 
     def _strokes(self, events):
         """Flatten events to [(ms, order, action, arg)] with Shift wrapped around capitals."""

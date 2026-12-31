@@ -6,12 +6,25 @@
 
 | speed | typing | 350-700 px move |
 |---|---|---|
-| `fast` | 95 wpm | about 0.56 s, usually 0.41-0.73 s |
+| `fast` | 95 wpm | 0.424 s (0.352-0.520 s, 10th-90th percentile) |
 | `me` | the user's | the user's own strokes |
 
 `me` is the default once `learn` has 200 clicks or a profile; otherwise `fast`, a planned hand:
 
-A longer move is one very fast curved throw (about 0.21 s at any distance; far targets are reached by going faster) that lands beside the target, then slower corrections: usually one, sometimes two, and none mostly at short or medium distance. When a correction turns off to the side it starts before the throw has ended, so the path bends instead of making a corner. The landing error grows with distance, and a small target takes longer. Moves under 120 px are one stroke. There is no tremor or per-point noise: at 60 fps it only shows as jitter. Change or add presets in `SPEEDS` in `human_input.py`. The speeds were set by eye and from a small log of real desktop mouse use; published figures are slower. `tests/test_plan.py` pins the plans, so a changed look is a deliberate one.
+Changes to the planned hand (old to new), measured with `realrec measure` where noted. The speed table uses seed 1 and 4000 moves per distance band.
+
+| Feature | Previous | Current |
+|---|---|---|
+| Corrections, 350-700 px | 25% direct, 60% one, 16% two or more | 80% direct, 18% one, 2% two or more. Corrections start 4.5-8.5% of a leg before it ends, capped at 35 ms before scaling. Previously they could start 160 ms late. |
+| Click | 110 ms median setting, after the full plan | 92 ms lognormal median from the last pixel change. A 26% chance of pressing in the last 1-2 px for single clicks on boxes at least 14 px across. Exact points and double clicks settle first. |
+| Throw | Smooth easing, direct exponent 0.56-0.70 | Exponent 0.72-0.84 with small waves in speed and direction fading at both ends. Median peak at 37% for 350-700 px. |
+| Rest | 4-9 px after every typed passage | No automatic shift after typing. A page read of at least a second has a 20% chance of a 1-3 px shift if it stays on the element. |
+| Keys | Repeated keys waited for release | Same QWERTY finger waits at least 115-140 ms between presses. Corrected slips favour nearby letters on other fingers. Finger travel takes priority over requested wpm. |
+| Motion events | Even steps of about 8 ms | Random 3-5.5 ms steps with a final step to the endpoint. |
+| Container browser | Single tab, hidden bookmarks, no panel | Disposable profile with bookmarks, local Bookmarks and Downloads tabs, a pinned offline Notes extension, avatar and tint2 panel. |
+| Start | Screen centre | Seeded position to either side of centre unless the flow sets `START`. |
+
+Moves under 120 px stay single strokes. `SPEEDS` in `human_input.py` sets the presets. `tests/test_plan.py` pins their appearance and tests the distributions.
 
 ## The user's own timing
 

@@ -19,6 +19,8 @@ RUN /usr/bin/python3 -m venv /opt/real-recording \
       playwright==1.66.0 python-xlib==0.33 numpy==2.5.5 opencv-python-headless==5.1.0.95 av==19.1.0
 RUN useradd --create-home viewer && mkdir -p /work && chown viewer /work
 COPY --from=pace /pace.so /opt/real-recording/pace.so
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tint2 \
+ && rm -rf /var/lib/apt/lists/*
 ENV XCURSOR_THEME=DMZ-White XCURSOR_SIZE=24 LANG=C.UTF-8
 WORKDIR /work
 ENTRYPOINT []

@@ -171,6 +171,14 @@ class Ui:
             raise RuntimeError("the page did not see the mouse: is its window in front?")
         self.ox, self.oy = x - seen[0] * self.dpr, y - seen[1] * self.dpr
 
+    def start_pointer(self, flow):
+        if hasattr(flow, "START"):
+            return self.hand.put(*self.aim(flow.START)[:2])
+        rng, area = self.hand.rng, self.area
+        offset = rng.choice((-1, 1)) * rng.uniform(0.09, 0.38)
+        self.hand.put(area.left + (area.right - area.left) * (0.5 + offset),
+                      area.top + (area.bottom - area.top) * rng.uniform(0.38, 0.82))
+
     def mark(self, name):
         """Name this moment: it goes to take.json, and pair.py shows the frame."""
         self.marks.append((name, time.perf_counter() - self.t0))
@@ -211,7 +219,7 @@ class Ui:
         self.hand.move(*self.aim(target), loose=loose)
 
     def click(self, target, times=1):
-        self.hand.click(*self.aim(target), times=times)
+        self.hand.click(*self.aim(target), times=times, glide=hasattr(target, "bounding_box") or len(target) == 4)
 
     def drag(self, start, end, keys=()):
         (x0, y0, size), (x1, y1, _) = self.aim(start), self.aim(end)
@@ -227,11 +235,20 @@ class Ui:
         self.hand.scroll(notches)
 
     def read(self, lo=0.8, hi=1.2):
-        """Give the viewer time to read. The pointer rests, or with --speed me sometimes shifts a little."""
+        """Give the viewer time to read. A small shift must stay over the same element."""
         hand = self.hand
+        duration = hand.rng.uniform(lo, hi)
+        end = hand.now() + duration
         if not hand.strokes:
-            return hand.wait(lo, hi)
-        end = hand.now() + hand.rng.uniform(lo, hi)  # the hand's clock: a dry run gives it a faster one
+            if duration >= 1 and hand.at and self.page and hand.rng.random() < 0.2:
+                hand.wait(0.15, max(0.15, duration - 1.1))
+                x, y = hand.at
+                dx, dy = hand.rng.choice([(a, b) for a in range(-3, 4) for b in range(-3, 4) if 1 <= a*a + b*b <= 9])
+                plan = [(0, x, y), (hand.rng.uniform(0.06, 0.12), x + round(dx / 2), y + round(dy / 2)),
+                        (hand.rng.uniform(0.15, 0.28), x + dx, y + dy)]
+                if self.same_place(plan):
+                    hand.follow(plan)
+            return hand.wait(max(0, end - hand.now()))
         hand.wait(0.3, 0.6)
         if hand.rng.random() < 0.5 and hand.at and hand.bounds and (plan := hand.strokes.fidget(hand.rng, *hand.at, hand.bounds)):
             if self.same_place(plan):
@@ -243,7 +260,7 @@ class Ui:
         """Whether the pointer stays over one element all the way, so that the shift triggers nothing."""
         if not self.page:
             return False
-        spots = [[(x - self.ox) / self.dpr, (y - self.oy) / self.dpr] for _, x, y in plan[::4] + plan[-1:]]
+        spots = [[(x - self.ox) / self.dpr, (y - self.oy) / self.dpr] for _, x, y in plan]
         return self.page.evaluate("s => { const e = s.map(p => document.elementFromPoint(...p)); return !!e[0] && e.every(x => x === e[0]) }", spots)
 
 
@@ -366,8 +383,7 @@ def take(flow, args, out):
                 user32.PostMessageW(ctypes.c_void_p(hwnd), 0x0050, None, ctypes.c_void_p(hand.us))
                 time.sleep(0.8)
                 ui.calibrate()
-                if hasattr(flow, "START"):
-                    hand.put(*ui.aim(flow.START)[:2])
+                ui.start_pointer(flow)
                 time.sleep(0.4)
                 raw = out / "raw.mkv"
                 if not args.rehearse:

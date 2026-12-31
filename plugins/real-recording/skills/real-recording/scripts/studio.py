@@ -67,7 +67,10 @@ class WindowWatch(threading.Thread):
             try:
                 got = root.get_full_property(atom, X.AnyPropertyType)
                 for w in list(got.value)[1:] if got else ():
-                    title = str(self.d.create_resource_object("window", w).get_wm_name())
+                    window = self.d.create_resource_object("window", w)
+                    if window.get_wm_class() == ("tint2", "Tint2"):
+                        continue
+                    title = str(window.get_wm_name())
                     if title not in self.titles and not any(e in title for e in self.expected):
                         self.titles.append(title)
             except Exception:  # a window that closed meanwhile
