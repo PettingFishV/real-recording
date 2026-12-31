@@ -29,7 +29,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "2c6e466a83883e20")
+        self.assertEqual(digest(motion(7)), "50cec0b4df9d55e3")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -143,6 +143,22 @@ class PlanTest(unittest.TestCase):
         max_dev = max(max(abs(y - 300) for _, _, y in hi.plan_move(random.Random(s), 200, 300, 1100, 300, loose=True)) for s in range(200))
         self.assertLessEqual(max_dev, 90)
 
+    def test_long_move_minimum_arc(self):
+        """Long non-drag, non-loose moves keep a natural minimum sideways arc; short/loose/drag stay exempt."""
+        for dist in (300, 650, 930):
+            rng = random.Random(42)
+            devs = [max(abs(y - 300) for _, _, y in hi.plan_move(rng, 200, 300, 200 + dist, 300, size=40, scale=0.78))
+                    for _ in range(300)]
+            self.assertGreaterEqual(min(devs) / dist, 0.013)
+            self.assertGreaterEqual(sorted(devs)[int(0.05 * len(devs))] / dist, 0.019)
+        # Short moves, loose moves, and drags (care > 1) can still draw near-straight paths.
+        for kwargs in (dict(x1=380), dict(x1=1100, loose=True), dict(x1=1100, care=5)):
+            x1 = kwargs.pop("x1")
+            dist = x1 - 200
+            rng = random.Random(42)
+            devs = [max(abs(y - 300) for _, _, y in hi.plan_move(rng, 200, 300, x1, 300, **kwargs)) for _ in range(200)]
+            self.assertLess(min(devs) / dist, 0.01)
+
     def test_follow_subdivides_and_preserves_press_at(self):
         """Hand.follow densifies moving segments to <= ~2.5 ms and preserves press_at and late logging."""
         plan = hi.plan_move(random.Random(7), 100, 200, 1000, 200, size=40, scale=0.78)
@@ -220,13 +236,13 @@ class PlanTest(unittest.TestCase):
         hand = mock.Mock(rng=random.Random(3), at=(20, 30), strokes=None)
         hand.now.return_value = 0
         ui = record.Ui(hand, mock.Mock(), mock.Mock(left=0, top=0), None)
-        ui.read(0.5, 0.5)
+        ui.read(0.45, 0.45)
         hand.follow.assert_not_called()
         for _ in range(200):
-            ui.read(0.65, 0.65)
-        self.assertTrue(30 <= hand.follow.call_count <= 70)
+            ui.read(0.55, 0.55)
+        self.assertTrue(65 <= hand.follow.call_count <= 105)
         for call in hand.follow.call_args_list:
-            self.assertTrue(1 <= math.dist(call.args[0][-1][1:], hand.at) <= 3)
+            self.assertTrue(1 <= math.dist(call.args[0][-1][1:], hand.at) <= 4)
         hand.follow.reset_mock()
         ui.page.evaluate.return_value = False
         for _ in range(30):

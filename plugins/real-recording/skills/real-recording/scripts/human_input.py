@@ -60,7 +60,7 @@ def _odds(p, k):
     return p if k == 1 else k * p / (1 - p + k * p)
 
 
-def _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, wobble=1.0):
+def _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, wobble=1.0, s2_blend=0.05):
     total = legs[-1][1]
     out, t = [], 0.0
     while t < total:
@@ -71,7 +71,7 @@ def _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, wobble=1.0):
             s = _ease((u + 0.006 * wobble * envelope * math.sin(waves * u + phase)) ** skew)
             off = bend * math.sin(math.pi * s ** apex) + 0.002 * wobble * envelope * math.sin(waves * u + side)
             if s2 and a == 0:
-                off = 0.05 * off + s2 * wobble * envelope * math.sin(math.tau * s)
+                off = s2_blend * off + s2 * wobble * envelope * math.sin(math.tau * s)
             x, y = x + lx * s - ly * off, y + ly * s + lx * off
         out.append((t, x, y))
         t += 1 / 120
@@ -153,6 +153,10 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             if dist >= SHORT_MOVE:
                 cap = min(0.10, 70.0 / max(dist, span), 0.08 * dist / max(span, 1.0)) * wide / care
                 bend = _clip(rng.gauss(0, 0.065 * own["bend"]) / care, -cap, cap)
+                if dist >= 250 and care == 1 and not loose:
+                    floor = min(0.024 * own["bend"], cap)
+                    if abs(bend) < floor:
+                        bend = math.copysign(floor, bend if bend != 0 else rng.choice((-1, 1)))
             else:
                 bend = rng.gauss(0, 0.02)
             skew = (rng.uniform(0.96, 1.10) if fixes else rng.uniform(0.78, 0.90)) * own["skew"]
@@ -172,7 +176,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
                     a = t - rng.uniform(0.24, 0.34) * dur0
                     d = (0.112 + 0.024 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.85, 1.18)
                 else:
-                    a = t + rng.uniform(0.06, 0.16) if (fixes and rng.random() < 0.24) else t - rng.uniform(0.02, 0.18) * dur0
+                    a = t + rng.uniform(0.06, 0.16) if (fixes and rng.random() < 0.24) else t - rng.uniform(0.06, 0.26) * dur0
                     d = (0.085 + 0.024 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.82, 1.22)
             else:
                 a = t + rng.uniform(-0.01, 0.065)
@@ -190,8 +194,9 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     phase, side = rng.uniform(0, math.tau), rng.uniform(0, math.tau)
     waves = rng.uniform(3.5, 5.5) * math.tau
     s2 = rng.choice((-1, 1)) * rng.uniform(2, 6) / dist if dist >= SHORT_MOVE and rng.random() < 0.2 else 0
+    s2_blend = 1.0 if dist >= 250 and care == 1 and not loose else 0.05
     if not bounds:
-        return _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0)
+        return _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0, s2_blend)
     # Keep the full sampled curve inside bounds (~10 px margin on left/top/right when endpoints allow; 0 on bottom).
     hx0, hy0, hx1, hy1 = bounds[0], bounds[1], bounds[2] - 1, bounds[3] - 1
     pts_x = [x0, *(p[0] for p in ends)]
@@ -204,14 +209,14 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     def inside(pts):
         return all(bx0 <= px <= bx1 and by0 <= py <= by1 for _, px, py in pts)
 
-    out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0)
+    out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0, s2_blend)
     if inside(out):
         return out
     # First try flipping the arc inward toward the screen interior.
     legs[0][4] = -legs[0][4]
     if overshot and len(legs) > 1:
         legs[1][4] = -legs[1][4]
-    out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0)
+    out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0, s2_blend)
     if inside(out):
         return out
     # Shrink |bend| (and s2) until every sampled point clears the edges.
@@ -220,13 +225,13 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
         for factor in (0.75, 0.5, 0.3, 0.15, 0.05, 0.0):
             for k, lg in enumerate(legs):
                 lg[4] = orig[k] * (sign if k == 0 or (k == 1 and overshot) else 1) * factor
-            out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2 * factor, 1.0)
+            out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2 * factor, 1.0, s2_blend)
             if inside(out):
                 return out
     for lg in legs:
         lg[4] = 0.0
     for wf in (0.5, 0.2, 0.0):
-        out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, 0.0, wf)
+        out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, 0.0, wf, s2_blend)
         if inside(out):
             return out
     return out
