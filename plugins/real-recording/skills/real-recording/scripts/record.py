@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 
 import human_input as hi
-from human_input import plan_drift, user32
+from human_input import user32
 
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 CAPTURE = Path(__file__).resolve().parent / "windows"
@@ -191,7 +191,7 @@ class Ui:
             if time.perf_counter() > end:
                 raise RuntimeError(f"still waiting after {timeout} s")
             self.hand.wait(0.05)
-        self.read(*settle)
+        self.hand.wait(*settle)
         return got
 
     def box(self, target):
@@ -221,7 +221,7 @@ class Ui:
         self.hand.move(*self.aim(target), loose=loose)
 
     def click(self, target, times=1, text=False):
-        self.hand.click(*self.aim(target, text=text), times=times)
+        self.hand.click(*self.aim(target, text=text), times=times, glide=hasattr(target, "bounding_box") or len(target) == 4)
 
     def drag(self, start, end, keys=()):
         (x0, y0, size), (x1, y1, _) = self.aim(start), self.aim(end)
@@ -241,21 +241,28 @@ class Ui:
         hand = self.hand
         duration = hand.rng.uniform(lo, hi)
         end = hand.now() + duration
-        if duration >= 0.6 and hand.at and self.page and hand.rng.random() < 0.38:
-            real = hand.strokes and hand.bounds and hand.strokes.fidget(hand.rng, *hand.at, hand.bounds)
-            plan = real or plan_drift(hand.rng, *hand.at)
-            if plan[-1][0] < duration:
-                latest = duration - plan[-1][0]
-                hand.wait(0.1 * latest, 0.85 * latest)
+        if not hand.strokes:
+            if duration >= 0.9 and hand.at and self.page and hand.rng.random() < 0.35:
+                hand.wait(0.35 * duration, 0.55 * duration)
+                x, y = hand.at
+                dx, dy = hand.rng.choice([(a, b) for a in range(-3, 4) for b in range(-3, 4) if 1 <= a*a + b*b <= 9])
+                plan = [(0, x, y), (hand.rng.uniform(0.06, 0.12), x + round(dx / 2), y + round(dy / 2)),
+                        (hand.rng.uniform(0.15, 0.28), x + dx, y + dy)]
                 if self.same_place(plan):
-                    hand.follow(plan, **({"real": True} if real else {}))
-        hand.wait(max(0, end - hand.now()))
+                    hand.follow(plan)
+            return hand.wait(max(0, end - hand.now()))
+        hand.wait(0.3, 0.6)
+        if hand.rng.random() < 0.5 and hand.at and hand.bounds and (plan := hand.strokes.fidget(hand.rng, *hand.at, hand.bounds)):
+            if self.same_place(plan):
+                hand.follow(plan, real=True)
+        if (left := end - hand.now()) > 0:
+            hand.wait(left)
 
     def same_place(self, plan):
         """Whether the pointer stays over one element all the way, so that the shift triggers nothing."""
         if not self.page:
             return False
-        spots = [[(round(x) - self.ox) / self.dpr, (round(y) - self.oy) / self.dpr] for _, x, y in plan]
+        spots = [[(x - self.ox) / self.dpr, (y - self.oy) / self.dpr] for _, x, y in plan]
         return self.page.evaluate("s => { const e = s.map(p => document.elementFromPoint(...p)); return !!e[0] && e.every(x => x === e[0]) }", spots)
 
 

@@ -50,95 +50,21 @@ def _ease(u):
     return u * u * u * (10 - 15 * u + 6 * u * u)
 
 
-def _odds(p, k):
-    """The share p with its odds times k."""
-    return p if k == 1 else k * p / (1 - p + k * p)
-
-
-def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, habits=PLAIN, bounds=None,
-              overshoot=True):
-    """[(seconds, x, y), ...]: a curved stroke scaled by target width, with occasional corrections.
-    scale multiplies durations, care divides the misses and the curve. loose skips corrections."""
-    dx, dy = x1 - x0, y1 - y0
-    dist = math.hypot(dx, dy)
-    if dist < 2:
-        return [(0.0, x0, y0), (TICK, x1, y1)]
-    size, own = _clip(size, 12, 200), habits
-    reach = _clip(math.log(dist / 250) / math.log(2.8), 0, 1)  # from 250 to 700 px the far factor takes over
-    pace = own["near"] ** (1 - reach) * own["far"] ** reach
-    if own["spread"] > 1:
-        pace = max(min(pace, 0.5), pace * _clip(rng.lognormvariate(0, 0.3 * (own["spread"] - 1)), 0.75, 1.7))
-    scale *= pace  # never under half the preset: the recorder then drops frames, and an eye loses the pointer
-    difficulty = math.log2(1 + dist / size)
-    duration = (0.14 + 0.082 * difficulty) * _clip(rng.lognormvariate(0, 0.11 * min(1, own["spread"])), 0.78, 1.28)
-    first = duration * own["throw"]
-    small = _clip(1 - (size - 20) / 60, 0, 1)
-    draw = rng.random()
-    far = _clip((dist - 450) / 250, 0, 1)
-    if loose or dist < SHORT_MOVE or draw < _odds(0.84 - 0.05 * small - 0.03 * far, own["hit"]):
-        fixes = 0
-    else:
-        fixes = 1 + (rng.random() < _odds(0.08, own["two"]))
-    ends, legs, t = [], [], 0.0
-    if fixes:
-        miss = _clip(0.055 * own["miss"] * rng.lognormvariate(0, 0.45) * dist / care, 5, 26)
-        turn = math.atan2(dy, dx) + math.pi + _clip(rng.gauss(0, 0.33), -0.65, 0.65)
-        ends.append((x1 + miss * math.cos(turn), y1 + miss * math.sin(turn)))
-        if fixes == 2:
-            rest = _clip(rng.uniform(0.2, 0.45) * miss, 3, 12)
-            turn += _clip(rng.gauss(0, 0.35), -0.6, 0.6)
-            ends.append((x1 + rest * math.cos(turn), y1 + rest * math.sin(turn)))
-    elif overshoot and not loose and dist >= 250 and rng.random() < 0.065:
-        past = rng.uniform(4, 14) / dist
-        px, py = x1 + dx * past, y1 + dy * past
-        if bounds:
-            px = _clip(px, bounds[0], bounds[2] - 1)
-            py = _clip(py, bounds[1], bounds[3] - 1)
-        if (px, py) != (x1, y1):
-            ends.append((px, py))
-    ends.append((x1, y1))
-    ax, ay = x0, y0
-    corrections = len(ends) - 1
-    if corrections:
-        first -= min(first * 0.3, 0.057)
-    for i, (bx, by) in enumerate(ends):
-        span = math.hypot(bx - ax, by - ay)
-        if i == 0:
-            a, b = 0.0, first
-            bend = _clip(abs(rng.gauss(0, 0.085)), 0.025, 0.17) if dist >= SHORT_MOVE else rng.uniform(0.012, 0.037)
-            bend *= rng.choice((-1, 1)) * own["bend"] / care
-            skew = _clip(rng.uniform(0.66, 0.83) * own["skew"], 0.5, 1.4)
-        else:
-            a = t
-            b = a + (rng.uniform(0.038, 0.05) + 0.009 * math.log2(1 + span / size)) / corrections
-            bend, skew = rng.uniform(-0.16, 0.16), rng.uniform(0.8, 1.05)
-        legs.append((a * scale, b * scale, bx - ax, by - ay, bend, skew))
-        ax, ay, t = bx, by, b
-    total = legs[-1][1]
-    out, t = [], 0.0
-    while t < total:
-        x, y = x0, y0
-        for a, b, lx, ly, bend, skew in legs:
-            u = _clip((t - a) / (b - a), 0, 1)
-            # A shallow speed floor keeps the trace moving through the end of the braking arc.
-            s = 0.3 * u + 0.7 * _ease(u ** skew)
-            off = bend * math.sin(math.pi * s)
-            x, y = x + lx * s - ly * off, y + ly * s + lx * off
-        out.append((t, x, y))
-        t += rng.uniform(0.007, 0.010) + rng.uniform(-0.0015, 0.0015)
-    if len(out) > 1 and total - out[-1][0] < 0.0055:
-        out.pop()
-    out.append((total, x1, y1))
-    return out
-
-
 def _turn(a, b):
     """Angle from b to a, -pi to pi."""
     return math.remainder(a - b, 2 * math.pi)
 
 
-def plan_profile_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, habits=PLAIN, bounds=None):
-    """Use the movement model calibrated by learn_fit for personal profiles."""
+def _odds(p, k):
+    """The share p with its odds times k."""
+    return p if k == 1 else k * p / (1 - p + k * p)
+
+
+def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, habits=PLAIN, bounds=None):
+    """[(seconds, x, y), ...]: one fast curved throw that lands beside the target, then none to two
+    slower corrections. size: px across the target; small ones take longer and more corrections.
+    scale multiplies durations, care divides the misses and the curve. loose: anywhere near (x1, y1) will do, so one
+    unhurried stroke, now and then with a small drift at its end. habits: a profile's mouse part."""
     dx, dy = x1 - x0, y1 - y0
     dist = math.hypot(dx, dy)
     if dist < 2:
@@ -279,28 +205,11 @@ def _about(rng, middle, sigma, lo, hi, wide):
 
 
 def pause_before_click(rng, scale=1.0, habits=PLAIN):
-    return _clip(_about(rng, 0.148, 0.32, 0.07, 0.26, habits["dwell_spread"]) * scale * habits["dwell"], 0.07, 0.26)
-
-
-def profile_click_pause(rng, habits):
-    return _about(rng, 0.092, 0.46, 0.032, 0.35, habits["dwell_spread"]) * habits["dwell"]
+    return _about(rng, 0.092, 0.46, 0.032, 0.35, habits["dwell_spread"]) * scale * habits["dwell"]
 
 
 def button_hold(rng, habits=PLAIN):
     return _about(rng, 0.083, 0.15, 0.055, 0.14, habits["hold_spread"]) * habits["hold"]
-
-
-def plan_drift(rng, x, y):
-    """One small curved shift, sampled at the capture cadence before rounding to screen pixels."""
-    dx, dy = rng.choice([(a, b) for a in range(-3, 4) for b in range(-3, 4) if 1 <= a*a + b*b <= 9])
-    steps = rng.randint(4, 12)
-    bend = rng.uniform(-0.5, 0.5) / math.hypot(dx, dy)
-    plan = []
-    for i in range(steps + 1):
-        u = i / steps
-        across = 4 * u * (1 - u) * bend
-        plan.append((i / 60, x + dx * u - dy * across, y + dy * u + dx * across))
-    return plan
 
 
 def plan_scroll(rng, notches):
@@ -381,9 +290,6 @@ def set_pace(events, text, wpm, rng, habits=None):
         e["hold"] = max(28, e["hold"] * factor if not habits else
                         habits["hold"] * (e["hold"] / MODEL_HOLD) ** (habits["hold_spread"] / TYPED["hold_spread"]))
     _slips(events, rng)
-    if not habits and 4 <= len(typed) < 20:
-        for e in typed[1:]:
-            e["gap"] *= rng.uniform(0.58, 1.42)
     floors = []
     for a, b in zip(events, events[1:]):
         ch = b.get("ch", "")
@@ -564,7 +470,6 @@ class Hand:
         self.rng = random.Random(self.seed)
         self.down, self.button, self.at, self.foreign = {}, False, None, None
         self.bounds = None  # (left, top, right, bottom): a stray throw must not leave this screen
-        self.overshoots = 0
         self.us = user32.LoadKeyboardLayoutW("00000409", 0) if WINDOWS else None
         self.log = []  # what was played, for the take's report
 
@@ -660,34 +565,27 @@ class Hand:
         x0, y0 = self.at or cursor()
         # With the button down people steer; that is planned. Everything else is a stroke once made by hand.
         real = self.strokes and care == 1 and self.strokes.move(self.rng, x0, y0, x, y, self.bounds, loose)
-        if real:
-            return real
-        scale = self.speed["mouse"] * slow
-        if self.mouse_habits is not PLAIN:
-            return plan_profile_move(self.rng, x0, y0, x, y, size, scale, care, loose,
-                                     self.mouse_habits, self.bounds), None
-        plan = plan_move(self.rng, x0, y0, x, y, size, scale, care, loose, bounds=self.bounds,
-                         overshoot=self.overshoots < 2)
-        dx, dy = x - x0, y - y0
-        margin = 2 * math.hypot(dx, dy)
-        if self.overshoots < 2 and any((px - x) * dx + (py - y) * dy > margin for _, px, py in plan):
-            self.overshoots += 1
-        return plan, None
+        plan = real[0] if real else plan_move(self.rng, x0, y0, x, y, size, self.speed["mouse"] * slow, care, loose,
+                                            self.mouse_habits, getattr(self, "bounds", None))
+        return plan, real[1] if real else None
 
     def move(self, x, y, size=40, slow=1.0, care=1.0, loose=False):
         plan, real = self._move_plan(x, y, size, slow, care, loose)
         self.follow(plan, **({"real": True} if real else {}))
         return real
 
-    def follow(self, plan, **what):
+    def follow(self, plan, press_at=None, **what):
         self.note("move", **(shape(plan) or {}), **what)
         move = self.log[-1]
         t0, late = time.perf_counter(), 0.0
-        for t, px, py in plan:
+        for i, (t, px, py) in enumerate(plan):
             _sleep_until(t0 + t)
             self.check()
             if (round(px), round(py)) != self.at:
                 self.put(px, py)
+            if i == press_at:
+                self.note("click", glide=True)
+                self.press()
             late = max(late, time.perf_counter() - t0 - t)
         move["late"] = round(late * 1000)
 
@@ -698,24 +596,36 @@ class Hand:
     def release(self):
         self._mouse(LEFT_UP)
 
-    def click(self, x, y, size=40, times=1):
+    def click(self, x, y, size=40, times=1, glide=True):
         plan, real = self._move_plan(x, y, size)
-        # Dwell starts at the last visible pixel change.
-        end = round(x), round(y)
-        while len(plan) > 2 and tuple(map(round, plan[-2][1:])) == end:
-            plan.pop()
-        self.follow(plan, **({"real": True} if real else {}))
-        self.wait(_clip(real["dwell"] / 1000, 0.07, 0.26) if real else
-                  pause_before_click(self.rng, self.speed["mouse"], self.mouse_habits))
-        self.note("click")
+        press_at = None
+        if not real:
+            # Dwell starts at the last visible pixel change.
+            end = round(x), round(y)
+            while len(plan) > 2 and tuple(map(round, plan[-2][1:])) == end:
+                plan.pop()
+            if glide and size >= 14 and times == 1 and self.rng.random() < 0.26:
+                for i in range(len(plan) - 2, 0, -1):
+                    if math.dist(end, tuple(map(round, plan[i][1:]))) > 2 or plan[-1][0] - plan[i][0] > 0.04:
+                        break
+                    press_at = i
+        self.follow(plan, press_at, **({"real": True} if real else {}))
+        if press_at is None:
+            self.wait(min(real["dwell"], 400) / 1000 if real else
+                      pause_before_click(self.rng, self.speed["mouse"], self.mouse_habits))
+            self.note("click")
         for i in range(times):
             if i and self.strokes:
                 self.wait(self.strokes.again(self.rng))
             elif i:
                 self.wait(0.08, 0.14)
-            self.press()
+            elapsed = 0
+            if press_at is None or i:
+                self.press()
+            else:
+                elapsed = plan[-1][0] - plan[press_at][0]
             hold = _clip(real["hold"] / 1000, 0.04, 0.2) if real else button_hold(self.rng, self.mouse_habits)
-            time.sleep(hold)
+            time.sleep(max(0, hold - elapsed))
             self.release()
         self.wait(0.08, 0.18)  # the hand does not leave in the same instant
 

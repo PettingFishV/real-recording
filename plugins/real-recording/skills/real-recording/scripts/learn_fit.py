@@ -92,11 +92,11 @@ def planned(distances, factors=hi.PLAIN, n=1500, seed=1):
         one = random.Random(rng.random())  # a factor that draws more numbers must not change the moves after it
         d, a = one.choice(distances), one.uniform(0, 2 * math.pi)
         track = []
-        for t, x, y in hi.plan_profile_move(one, 0, 0, d * math.cos(a), d * math.sin(a), one.uniform(20, 80), habits=factors):
+        for t, x, y in hi.plan_move(one, 0, 0, d * math.cos(a), d * math.sin(a), one.uniform(20, 80), habits=factors):
             if not track or (round(x), round(y)) != track[-1][1:3]:
                 track.append((round(t * 1000), round(x), round(y)))
         rests = random.Random(rng.random())
-        dwell, hold = hi.profile_click_pause(rests, factors) * 1000, hi.button_hold(rests, factors) * 1000
+        dwell, hold = hi.pause_before_click(rests, habits=factors) * 1000, hi.button_hold(rests, factors) * 1000
         if m := measure(track, track[-1][0] + dwell):
             out.append({**m, "hold": hold})
     return out
