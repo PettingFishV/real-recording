@@ -285,10 +285,11 @@ class App:
         self.title = maximise(hand.d)
         page = None
         if self.web:
-            if shutil.which("lxpanel"):
-                self._run("lxpanel", "--profile", "realrec", env=self.browser_env)
-            elif shutil.which("tint2"):
-                self._run("tint2", env=self.browser_env)
+            if getattr(self.flow, "PANEL", True):
+                if shutil.which("lxpanel"):
+                    self._run("lxpanel", "--profile", "realrec", env=self.browser_env)
+                elif shutil.which("tint2"):
+                    self._run("tint2", env=self.browser_env)
             if not self.pw:
                 from playwright.sync_api import sync_playwright
                 self.pw = sync_playwright().start()

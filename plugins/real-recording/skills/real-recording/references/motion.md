@@ -6,7 +6,7 @@
 
 | speed | typing | 350-700 px move |
 |---|---|---|
-| `fast` | 95 wpm | 0.368 s (0.288-0.497 s, 10th-90th percentile) |
+| `fast` | 95 wpm | 0.368 s (0.304-0.504 s, 10th-90th percentile) |
 | `me` | the user's | the user's own strokes |
 
 `me` is the default once `learn` has 200 clicks or a profile; otherwise `fast`, a planned hand:
@@ -15,13 +15,13 @@ Changes to the planned hand (old to new), measured with `realrec measure` where 
 
 | Feature | Previous | Current |
 |---|---|---|
-| Throw duration | Capped near 0.23 s past 500 px (`min(1, dist/500) ** 0.2`) | Grows gently with distance (`0.195 * (dist/300) ** 0.36`, weighted by `(span/dist) ** 0.45`): preset median throw 184 ms (150-350 px), 232 ms (350-700 px), 296 ms (700-1200 px); median peak speed 3.8 px/ms (350-700 px) and 5.9 px/ms (700-1200 px). At a 0.78 fast-flow scale, 1100 px throws land around 220-250 ms (~8,500 px/s median). |
-| Corrections, 350-700 px | Every correction waited `[-50, +160] ms` after the throw with a 0.27 s leg | Miss-and-correction strategy kept (~15% overshoot); ~42% pause briefly beside the target (10-160 ms before easing tails), ~58% blend 10-22% into the throw's braking arc; correction legs scale by distance (0.09-0.19 s). `shape()` sees 51% direct, 43% one, 6% two+; median peak at 29% (350-700 px) and 30% (700-1200 px). |
+| Throw duration | Capped near 0.23 s past 500 px (`min(1, dist/500) ** 0.2`) | Grows gently with distance (`0.220 * (dist/300) ** 0.45`, weighted by `(span/dist) ** 0.55`): preset median throw 200 ms (150-350 px), 280 ms (350-700 px), 368 ms (700-1200 px); median peak speed 3.2 px/ms (350-700 px) and 4.6 px/ms (700-1200 px). At a 0.78 fast-flow scale, 300 px throws land around 176 ms and 1100 px throws around 312-320 ms (~6,800 px/s median, <=130 px p95 frame step). |
+| Corrections, 350-700 px | Every correction waited `[-50, +160] ms` after the throw with a 0.27 s leg | Miss-and-correction strategy kept (~17% overshoot capped at `min(22, 0.035*dist)` px and blended 24-34% into a smooth U/J arc); larger targets (`size >= 40`) land in one stroke ~27-34% of the time; undershoots pause briefly on ~20% of fixes and overlap the rest. `shape()` sees 62% direct, 32% one, 6% two+; median peak at 36% (350-700 px) and 38% (700-1200 px). |
 | Click | 110 ms median setting, after the full plan | 92 ms lognormal median from the last pixel change. A 26% chance of pressing in the last 1-2 px for single clicks on boxes at least 14 px across. Exact points and double clicks settle first. |
-| Throw shape | Direct exponent 0.56-0.70, miss throw 0.72-0.92 | Exponent 0.86-1.06 with corrections (0.72-0.88 direct), with small waves in speed and direction fading at both ends. |
+| Throw shape | Direct exponent 0.56-0.70, miss throw 0.72-0.92; unbounded mid-arc bend up to `+-0.19` | Exponent 0.96-1.10 with corrections (0.78-0.90 direct); bow capped to `min(70 px, 0.08*dist)` and checked across the full sampled curve against `bounds` (flipping inward or shrinking `|bend|` before sampling). `Hand.follow()` densifies moving segments to `<= 2.5 ms` substeps to prevent 60 fps jitter spikes. |
 | Rest | 4-9 px after every typed passage; reading drift only at >= 0.9 s | Post-typing shift is opt-in (`nudge=False` default). A page read of at least 0.6 s has a 25% chance of a slow 1-3 px drift if it stays on the element. |
 | Keys | 22 ms floor; repeated keys scaled `max(floor, gap) * 0.7-0.8`; planner cold start added to lead-in | 48-58 ms non-same-finger floor; backspace repeats 45-65 ms; repeated keys (e.g. `000`) use steady 72-110 ms taps; same-finger different keys wait 85-190 ms. `Hand.type()` absorbs planner startup latency into the initial lead-in without compressing inter-key gaps. |
-| Container browser | Single tab, hidden bookmarks, no panel | Disposable profile with bookmarks, local Bookmarks and Downloads tabs, a pinned offline Notes extension, avatar and tint2/lxpanel. |
+| Container browser | Single tab, hidden bookmarks, no panel | Disposable profile with bookmarks, local Bookmarks and Downloads tabs, a pinned offline Notes extension, avatar and tint2/lxpanel (opt out per flow with `PANEL = False`). |
 | Start | Screen centre | Seeded position to either side of centre unless the flow sets `START`. |
 
 Moves under 120 px stay single strokes. `SPEEDS` in `human_input.py` sets the presets. `tests/test_plan.py` pins their appearance and tests the distributions.

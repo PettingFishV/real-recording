@@ -41,3 +41,25 @@ class ProfileTest(unittest.TestCase):
                     icon = cv2.imread(str(pad / manifest["icons"][str(size)]))
                     self.assertEqual(icon.shape[:2], (size, size))
                     self.assertGreater(icon[:, :, 2].std(), 20)
+
+    def test_panel_toggle(self):
+        import record_x11 as x
+
+        for panel, expect_panel in ((None, True), (True, True), (False, False)):
+            flow = SimpleNamespace(URL="http://localhost")
+            if panel is not None:
+                flow.PANEL = panel
+            screen = mock.Mock(w=1920, h=1080, env={"DISPLAY": ":42"})
+            with tempfile.TemporaryDirectory() as home, mock.patch.object(x.tempfile, "mkdtemp", return_value=home), \
+                    mock.patch.object(x, "wait_for", side_effect=[None, "9222", mock.Mock()]), \
+                    mock.patch.object(x, "maximise", return_value="Superset"), \
+                    mock.patch.object(x.shutil, "which", side_effect=lambda name: "/usr/bin/" + name if name in ("chromium", "tint2") else None), \
+                    mock.patch.object(x.App, "_run") as run, \
+                    mock.patch.object(x.X11Ui, "calibrate"), mock.patch.object(x.X11Ui, "start_pointer"):
+                pw = mock.Mock()
+                pw.chromium.connect_over_cdp.return_value.contexts = [mock.Mock(pages=[mock.Mock()])]
+                app = x.App(screen, flow, playwright=pw)
+                run.reset_mock()
+                app.open(mock.Mock(d=mock.Mock()), Path(home))
+                cmds = [c.args[0] for c in run.call_args_list]
+                self.assertEqual("tint2" in cmds, expect_panel)

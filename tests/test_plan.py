@@ -29,7 +29,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "4aa6d3bdfd7c5f28")
+        self.assertEqual(digest(motion(7)), "2c6e466a83883e20")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -95,7 +95,7 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(2.0 <= statistics.median(all_ratio) <= 3.5)
         self.assertTrue(0.15 <= statistics.mean(all_z3) <= 0.45)
         self.assertGreater(max(pause_ms) - min(pause_ms), 60)
-        # Fast flow scale (0.78) at 1100 px stays within 190-260 ms throw, <=9500 px/s median, <=180 px p95 step.
+        # Fast flow scale (0.78) at 1100 px stays within 275-325 ms throw, <=7000 px/s median, <=135 px p95 step.
         rng = random.Random(42)
         throws, vmaxs, max_steps = [], [], []
         for _ in range(250):
@@ -114,9 +114,55 @@ class PlanTest(unittest.TestCase):
             steps = [math.hypot(s60[i][0] - s60[i - 1][0], s60[i][1] - s60[i - 1][1]) for i in range(1, len(s60))]
             vmaxs.append(max(steps) * 60)
             max_steps.append(max(steps))
-        self.assertTrue(190 <= statistics.median(throws) <= 260)
-        self.assertLessEqual(statistics.median(vmaxs), 9500)
-        self.assertLessEqual(sorted(max_steps)[int(0.95 * len(max_steps))], 180)
+        self.assertTrue(275 <= statistics.median(throws) <= 325)
+        self.assertLessEqual(statistics.median(vmaxs), 7000)
+        self.assertLessEqual(sorted(max_steps)[int(0.95 * len(max_steps))], 135)
+
+    def test_bounds_curve_and_bow_cap(self):
+        """Full sampled curves stay inside bounds without bottom scraping, and long bows stay capped."""
+        rng = random.Random(123)
+        bounds = (0, 0, 1920, 1080)
+        for i in range(600):
+            if i < 200:
+                x0, y0, x1, y1 = 1527, 929, 587, 1013
+            else:
+                edge = i % 4
+                if edge == 0:
+                    x0, y0, x1, y1 = rng.uniform(50, 1870), rng.uniform(900, 1070), rng.uniform(50, 1870), rng.uniform(900, 1070)
+                elif edge == 1:
+                    x0, y0, x1, y1 = rng.uniform(50, 1870), rng.uniform(10, 150), rng.uniform(50, 1870), rng.uniform(10, 150)
+                elif edge == 2:
+                    x0, y0, x1, y1 = rng.uniform(10, 150), rng.uniform(50, 1030), rng.uniform(10, 150), rng.uniform(50, 1030)
+                else:
+                    x0, y0, x1, y1 = rng.uniform(1770, 1909), rng.uniform(50, 1030), rng.uniform(1770, 1909), rng.uniform(50, 1030)
+            pts = hi.plan_move(rng, x0, y0, x1, y1, size=40, scale=0.78, bounds=bounds)
+            for _, px, py in pts:
+                self.assertTrue(0 <= px <= 1919 and 0 <= py <= 1079)
+            self.assertLess(sum(1 for _, _, py in pts if py >= 1078.5), 3)
+        # Loose 900 px strokes keep sideways deviation well below the old ~186 px giant bow.
+        max_dev = max(max(abs(y - 300) for _, _, y in hi.plan_move(random.Random(s), 200, 300, 1100, 300, loose=True)) for s in range(200))
+        self.assertLessEqual(max_dev, 90)
+
+    def test_follow_subdivides_and_preserves_press_at(self):
+        """Hand.follow densifies moving segments to <= ~2.5 ms and preserves press_at and late logging."""
+        plan = hi.plan_move(random.Random(7), 100, 200, 1000, 200, size=40, scale=0.78)
+        press_at = len(plan) - 3
+        hand = object.__new__(hi.Hand)
+        hand.log, hand.t0, hand.at = [], 0.0, None
+        hand.check = lambda: None
+        sleeps, pressed = [], []
+        hand.put = lambda x, y: setattr(hand, "at", (round(x), round(y)))
+        hand.press = lambda: pressed.append((sleeps[-1], hand.at))
+        with mock.patch.object(hi, "_sleep_until", lambda t: sleeps.append(t)), \
+                mock.patch.object(hi.time, "perf_counter", lambda: 0.0):
+            hand.follow(plan, press_at=press_at)
+        self.assertGreater(len(sleeps), len(plan) * 2)
+        gaps = [b - a for a, b in zip(sleeps, sleeps[1:]) if b > a]
+        self.assertLessEqual(max(gaps), 0.0085)
+        self.assertEqual(len(pressed), 1)
+        self.assertAlmostEqual(pressed[0][0], plan[press_at][0], places=6)
+        self.assertEqual(pressed[0][1], (round(plan[press_at][1]), round(plan[press_at][2])))
+        self.assertIn("late", hand.log[0])
 
     def test_long_moves(self):
         past = crossed = 0
