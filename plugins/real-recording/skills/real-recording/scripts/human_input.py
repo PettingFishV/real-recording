@@ -80,10 +80,11 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     small = _clip(1 - (size - 20) / 60, 0, 1)
     draw = rng.random()
     far = _clip((dist - 450) / 250, 0, 1)
-    if loose or dist < SHORT_MOVE or draw < _odds(0.84 - 0.05 * small - 0.03 * far, own["hit"]):
-        fixes = 0
+    if loose or dist < SHORT_MOVE or draw < _odds((0.14 - 0.08 * small) * (1 - 0.85 * far), own["hit"]):
+        fixes = 0  # a long throw seldom hits at once
     else:
-        fixes = 1 + (rng.random() < _odds(0.08, own["two"]))
+        most = 0.80 - 0.14 * small
+        fixes = 1 if draw < (most if own["two"] == 1 else 1 - _odds(1 - most, own["two"])) else 2
     ends, legs, t = [], [], 0.0
     if fixes:
         # The miss scatters around the target and grows with distance; most throws fall short.
@@ -101,15 +102,15 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
         if not loose and dist >= 250 and rng.random() < 0.23:
             past = rng.triangular(3, 14, 3) / dist
             px, py = x1 + dx * past, y1 + dy * past
-            if bounds:
-                px = _clip(px, bounds[0], bounds[2] - 1)
-                py = _clip(py, bounds[1], bounds[3] - 1)
             if (px, py) != (x1, y1):
                 ends.append((px, py))
         if loose and rng.random() < 0.4:
             drift, turn = rng.uniform(8, 24), math.atan2(dy, dx) + rng.gauss(0, 0.7)
             ends.append((x1 - drift * math.cos(turn), y1 - drift * math.sin(turn)))
     ends.append((x1, y1))
+    if bounds:
+        ends = [(_clip(px, bounds[0], bounds[2] - 1), _clip(py, bounds[1], bounds[3] - 1))
+                for px, py in ends[:-1]] + [ends[-1]]
     ax, ay = x0, y0
     for i, (bx, by) in enumerate(ends):
         span = math.hypot(bx - ax, by - ay)
@@ -117,18 +118,16 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             a, b = 0.0, first
             wide = max(1, own["bend"])
             bend = _clip(rng.gauss(0, 0.1 * own["bend"]), -0.19 * wide, 0.19 * wide) / care if dist >= SHORT_MOVE else rng.gauss(0, 0.02)
-            skew = rng.uniform(0.72, 0.84) * own["skew"]
+            skew = (rng.uniform(0.72, 0.92) if fixes else rng.uniform(0.56, 0.7)) * own["skew"]
             if len(ends) > 1:
                 # Arc towards the side from which the correction continues, not away from it.
                 swing = _turn(math.atan2(y1 - by, x1 - bx), math.atan2(by - ay, bx - ax))
                 if abs(swing) < math.pi / 2 and bend * swing > 0:
                     bend = -bend
         else:
-            # Start the correction on the previous leg's braking arc.
-            a = t - min(0.035, (t - legs[-1][0] / scale) * rng.uniform(0.045, 0.085))
-            b = a + (0.19 if i == 1 else 0.12) * rng.uniform(0.8, 1.25) + 0.022 * math.log2(1 + span / size)
-            if not fixes and not loose:
-                b += 0.035
+            # The throw stops beside the target (or just past it), hesitates, then a quick nudge lands on it.
+            a = t + (rng.uniform(-0.05, 0.16) if i == 1 else rng.uniform(-0.03, 0.06))
+            b = a + (0.27 if i == 1 else 0.14) * rng.uniform(0.8, 1.25) + 0.022 * math.log2(1 + span / size)
             bend, skew = _clip(rng.gauss(0, 0.08), -0.16, 0.16), rng.uniform(0.75, 1.0)
         legs.append((a * scale, b * scale, bx - ax, by - ay, bend, skew, rng.uniform(0.75, 1.35)))
         ax, ay, t = bx, by, b
@@ -704,7 +703,19 @@ class Hand:
         finally:
             if saved is not None:
                 _clipboard(saved)
-        self.wait(0.14, 0.36)
+        # The hand travels back to the mouse and shifts it a little on landing.
+        self.wait(0.12, 0.22)
+        if self.at:
+            (x, y), turn, far = self.at, self.rng.uniform(0, 2 * math.pi), self.rng.uniform(4, 9)
+            t0, span = time.perf_counter(), self.rng.uniform(0.22, 0.3)
+            for i in range(1, 41):
+                _sleep_until(t0 + span * i / 40)
+                self.check()
+                s = _ease(i / 40)
+                to = round(x + far * math.cos(turn) * s), round(y + far * math.sin(turn) * s)
+                if to != self.at:
+                    self.put(*to)
+        self.wait(0.03, 0.08)
 
     def _strokes(self, events):
         """Flatten events to [(ms, order, action, arg)] with Shift wrapped around capitals."""
