@@ -38,6 +38,7 @@ PACE_LIBRARY = "/opt/real-recording/pace.so"
 class X11Hand(hi.Hand):
     """The Hand with XTest behind it. Key codes are X key codes."""
     SUBSTEP = 0.004  # 250 Hz on X11 reduces Xvfb lock contention
+    moving = False
 
     def __enter__(self):
         self.d = display.Display()
@@ -48,7 +49,7 @@ class X11Hand(hi.Hand):
         table = self.d.get_keyboard_mapping(low, high - low + 1)
         self.spare = [low + i for i, syms in enumerate(table) if not any(syms)]
         self.lent = {}
-        self.cursors, self.trail = {}, []  # cursor pictures seen; (clock, x, y) of every move event
+        self.cursors, self.trail, self.moving = {}, [], False  # cursor pictures seen; (clock, x, y) of every move event
         return self
 
     def __exit__(self, *exc):
@@ -80,6 +81,13 @@ class X11Hand(hi.Hand):
             return
         self.button = flags == hi.LEFT_DOWN
         self._fake(X.ButtonPress if self.button else X.ButtonRelease, 1)
+
+    def follow(self, plan, press_at=None, **what):
+        self.moving = True
+        try:
+            super().follow(plan, press_at, **what)
+        finally:
+            self.moving = False
 
     def wait(self, lo, hi=None):
         self.snap()
@@ -371,9 +379,11 @@ def _nice(level):
 
 class CursorWatch(threading.Thread):
     """Keeps every cursor picture of the take, also one that shows only while the pointer crosses a text."""
+    hand = None
 
     def __init__(self, hand):
         super().__init__(daemon=True)
+        self.hand = hand
         self.going, self.eye = True, SimpleNamespace(d=display.Display(), cursors=hand.cursors)
         self.eye.d.xfixes_query_version()
         self.eye.root = self.eye.d.screen().root
@@ -381,6 +391,9 @@ class CursorWatch(threading.Thread):
 
     def run(self):
         while self.going:
+            if getattr(self.hand, "moving", False):
+                time.sleep(0.03)
+                continue
             X11Hand.snap(self.eye)
             time.sleep(0.10)
         self.eye.d.close()

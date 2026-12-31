@@ -109,14 +109,15 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
         if size >= 36:
             fixes = min(fixes, 1)  # large targets do not need a second corrective leg
     ends, legs, t, overshot = [], [], 0.0, False
+    p_over = 0.24 + 0.24 * far
     if fixes:
         # The miss scatters around the target and grows with distance; most throws fall short.
         miss = _clip(0.14 * own["miss"] * rng.lognormvariate(0, 0.50) * dist / care, 8, min(0.28 * dist, 160 * max(1, own["miss"])))
-        past = rng.random() < 0.17
+        past = rng.random() < p_over
         if past:
             overshot = True
-            cap = min(30, 0.045 * dist)
-            miss = _clip(miss * 0.5, min(14, cap), cap)  # cap overshoot so the return stays a small arc
+            cap = min(40, 0.055 * dist)
+            miss = min(rng.triangular(16, 36, 23), cap)  # cap overshoot so the return stays a small arc
             turn = math.atan2(dy, dx) + rng.choice((-1, 1)) * rng.uniform(0.24, 0.58)
         else:
             turn = math.atan2(dy, dx) + math.pi + _clip(rng.gauss(0, 0.35), -0.6, 0.6)
@@ -127,9 +128,10 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             ends.append((x1 + rest * math.cos(turn), y1 + rest * math.sin(turn)))
     elif dist >= SHORT_MOVE:
         first *= 1.22 + 0.10 * far  # straight onto the target: the same throw with a longer brake
-        if not loose and dist >= 250 and rng.random() < 0.23:
+        if not loose and dist >= 250 and rng.random() < p_over:
             overshot = True
-            miss = min(rng.triangular(14, 28, 19), min(30, 0.045 * dist))
+            cap = min(40, 0.055 * dist)
+            miss = min(rng.triangular(16, 36, 23), cap)
             turn = math.atan2(dy, dx) + rng.choice((-1, 1)) * rng.uniform(0.24, 0.58)
             px, py = x1 + miss * math.cos(turn), y1 + miss * math.sin(turn)
             if (px, py) != (x1, y1):
@@ -166,7 +168,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
                         bend = math.copysign(floor, bend if bend != 0 else rng.choice((-1, 1)))
             else:
                 bend = rng.gauss(0, 0.02)
-            skew = (rng.uniform(0.96, 1.10) if fixes else rng.uniform(0.78, 0.90)) * own["skew"]
+            skew = (rng.uniform(0.84, 0.98) if fixes else rng.uniform(0.74, 0.88)) * own["skew"]
             if len(ends) > 1:
                 # Arc towards the side from which the correction continues, not away from it.
                 swing = _turn(math.atan2(y1 - by, x1 - bx), math.atan2(by - ay, bx - ax))
@@ -180,7 +182,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             # Overshoots blend in a smooth U/J arc; corrective legs overlap deeply without an in-flight dead stop.
             if i == 1:
                 if overshot:
-                    a = t - rng.uniform(0.08, 0.16) * dur0
+                    a = t - rng.uniform(0.06, 0.14) * dur0
                     d = (0.112 + 0.024 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.85, 1.18)
                 else:
                     blend = min(1.0, own["hit"] ** 0.5)
@@ -360,6 +362,11 @@ def set_pace(events, text, wpm, rng, habits=None):
     if habits:
         _own_rhythm(events, habits)
     typed = [e for e in events if e["k"] in ("char", "back")]
+    short = len(text) < 15
+    if short and not habits and len(typed) > 2 and mid > 0:
+        for e in typed[1:]:
+            if 0 < e["gap"] < mid:
+                e["gap"] = mid * (e["gap"] / mid) ** 1.6
     if len(typed) == len(events) > 1:
         # Corrections count against the time of prose, and take extra time in a short value.
         keys = len(text) if len(text) >= 20 else len(events)
@@ -368,12 +375,12 @@ def set_pace(events, text, wpm, rng, habits=None):
     else:
         factor = 72 / wpm  # one key, or with pastes: the usual factor for prose
     for e in typed:
-        e["gap"] = max(48, e["gap"] * factor)
+        e["gap"] = max(38 if short else 48, e["gap"] * factor)
         e["hold"] = max(32, e["hold"] * factor if not habits else
                         habits["hold"] * (e["hold"] / MODEL_HOLD) ** (habits["hold_spread"] / TYPED["hold_spread"]))
     _slips(events, rng)
     floors, prev_repeat = [], None
-    for a, b in zip(events, events[1:]):
+    for idx, (a, b) in enumerate(zip(events, events[1:])):
         ch = b.get("ch", "")
         if a["k"] == b["k"] == "back":
             b["gap"] = rng.uniform(45, 65)
@@ -391,7 +398,11 @@ def set_pace(events, text, wpm, rng, habits=None):
             prev_repeat = tap
             continue
         prev_repeat = None
-        floor = _clip(rng.lognormvariate(math.log(122), 0.22), 85, 190) if _one_finger(a, b) else rng.uniform(48, 58)
+        floor = _clip(rng.lognormvariate(math.log(122), 0.22), 85, 190) if _one_finger(a, b) else (
+            rng.uniform(38, 55) if short else rng.uniform(48, 58))
+        if short and idx > 0 and a.get("ch") == " " and ch.isalpha():
+            b["gap"] = max(floor, b["gap"], rng.uniform(150, 260))
+            floor = b["gap"]
         if ch and (ch.isupper() or ch in '~!@#$%^&*()_+{}|:"<>?'):
             b["gap"] = max(floor, b["gap"]) + rng.uniform(35, 110)
             floor = b["gap"]

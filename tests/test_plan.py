@@ -32,7 +32,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "11357a153cde1b9c")
+        self.assertEqual(digest(motion(7)), "11d808b64e9026d8")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -48,8 +48,9 @@ class PlanTest(unittest.TestCase):
             changes = [b[0] for a, b in zip(plan, plan[1:])
                        if tuple(map(round, a[1:])) != tuple(map(round, b[1:]))]
             self.assertLess(max(b - a for a, b in zip(changes, changes[1:])), 0.3)
-        self.assertLessEqual(statistics.mean(m["corrections"] > 0 for m in shapes), 0.05)
-        self.assertTrue(26 <= statistics.median(m["peak_at"] for m in shapes) <= 45)
+        self.assertEqual(sum(m["corrections"] >= 2 for m in shapes), 0)
+        self.assertLessEqual(statistics.mean(m["corrections"] > 0 for m in shapes), 0.25)
+        self.assertTrue(34 <= statistics.median(m["peak_at"] for m in shapes) <= 40)
 
     def test_distance_scaling_peak_speed_and_mixed_pauses(self):
         """Throw duration scales gently with distance; peak speeds stay human; pauses mix overlap and brief stops."""
@@ -123,18 +124,25 @@ class PlanTest(unittest.TestCase):
     def test_blended_corrections_no_inflight_dead_stops(self):
         """All corrective legs overlap deeply, eliminating >=2-frame dead stops; size >= 36 caps fixes at 1."""
         for size in (40, 60, 16):
-            z2, z3, bimodal, shape_corr, leg_counts = [], [], [], [], []
+            z2, z3, bimodal, non_ov_corr, corr2, leg_counts = [], [], [], [], [], []
             orig_sample = hi._sample_legs
+            flagged = [False]
 
             def spy(x0, y0, x1, y1, legs, *a, **kw):
                 leg_counts.append(len(legs))
+                if len(legs) > 1 and (x0 + legs[0][2]) > x1 + 1e-6:
+                    flagged[0] = True
                 return orig_sample(x0, y0, x1, y1, legs, *a, **kw)
 
             with mock.patch.object(hi, "_sample_legs", spy):
                 for dist in (200, 400, 650, 950, 1150):
                     for s in range(200):
+                        flagged[0] = False
                         pts = hi.plan_move(random.Random(10000 * size + 1000 * dist + s), 200, 300, 200 + dist, 300, size=size, scale=0.78)
-                        shape_corr.append(hi.shape(pts)["corrections"] > 0)
+                        sh = hi.shape(pts)
+                        corr2.append(sh["corrections"] >= 2)
+                        if not flagged[0]:
+                            non_ov_corr.append(sh["corrections"] > 0)
                         t_end = pts[-1][0]
                         n60 = max(1, int(math.ceil(t_end * 60)))
                         s60, j = [], 0
@@ -168,7 +176,8 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(sum(z3), 0, f"size={size} had >=3-frame dead stops")
             self.assertEqual(sum(z2), 0, f"size={size} had >=2-frame dead stops")
             self.assertLessEqual(statistics.mean(bimodal), 0.01)
-            self.assertLessEqual(statistics.mean(shape_corr), 0.05)
+            self.assertEqual(sum(corr2), 0)
+            self.assertLessEqual(statistics.mean(non_ov_corr), 0.05)
             if size >= 36:
                 self.assertEqual(max(leg_counts), 2)
             else:
@@ -314,15 +323,19 @@ class PlanTest(unittest.TestCase):
             return orig_sample(x0, y0, x1, y1, legs, *a, **kw)
 
         ov_total = ov_surv5 = all_ov5 = ov_z2 = ov_bimodal = 0
+        per_dist, max_ov = {}, 0.0
         with mock.patch.object(hi, "_sample_legs", spy):
             for dist in (400, 650, 900, 1150):
+                d_ov5 = 0
                 for s in range(200):
                     flagged[0] = False
                     pts = hi.plan_move(random.Random(50000 + dist * 100 + s), 200, 300, 200 + dist, 300,
                                        size=40, scale=0.78, bounds=bounds)
                     ov = max(p[1] - (200 + dist) for p in pts)
+                    max_ov = max(max_ov, ov)
                     if ov > 5.0:
                         all_ov5 += 1
+                        d_ov5 += 1
                     if flagged[0]:
                         ov_total += 1
                         if ov > 5.0:
@@ -353,11 +366,43 @@ class PlanTest(unittest.TestCase):
                             if min_v < 0.40 * v_pk and v >= 0.40 * v_pk:
                                 ov_bimodal += 1
                                 break
-        self.assertGreater(ov_total, 80)
+                per_dist[dist] = d_ov5 / 200
+        self.assertGreater(ov_total, 240)
         self.assertGreaterEqual(ov_surv5 / ov_total, 0.90)
-        self.assertTrue(0.08 <= all_ov5 / 800 <= 0.25)
+        self.assertTrue(0.32 <= all_ov5 / 800 <= 0.52)
+        self.assertGreater((per_dist[900] + per_dist[1150]) / 2, per_dist[400] + 0.12)
+        self.assertGreater(max_ov, 30.0)
         self.assertEqual(ov_z2, 0)
         self.assertEqual(ov_bimodal, 0)
+
+    def test_velocity_right_skewed(self):
+        """Long moves peak in the first 34-40% without raising median peak speed."""
+        bounds = (0, 0, 1920, 1080)
+        peak_ats, tpk60s, peaks = [], [], []
+        for dist in (400, 650, 900, 1150):
+            for s in range(200):
+                pts = hi.plan_move(random.Random(50000 + dist * 100 + s), 200, 300, 200 + dist, 300,
+                                   size=40, scale=0.78, bounds=bounds)
+                peak_ats.append(hi.shape(pts)["peak_at"])
+                t_end = pts[-1][0]
+                n60 = max(1, int(math.ceil(t_end * 60)))
+                s60, j = [], 0
+                for k in range(n60 + 1):
+                    tk = k / 60.0
+                    while j < len(pts) - 2 and pts[j + 1][0] < tk:
+                        j += 1
+                    (ta, ax, ay), (tb, bx, by) = pts[j], pts[j + 1]
+                    u = max(0.0, min(1.0, (tk - ta) / max(tb - ta, 1e-9)))
+                    s60.append((round(ax + (bx - ax) * u), round(ay + (by - ay) * u)))
+                steps = [math.hypot(s60[i][0] - s60[i - 1][0], s60[i][1] - s60[i - 1][1]) for i in range(1, len(s60))]
+                nz = [i for i, v in enumerate(steps) if v > 0]
+                steps = steps[nz[0]:nz[-1] + 1]
+                pk = max(range(len(steps)), key=steps.__getitem__)
+                tpk60s.append((pk + 0.5) / len(steps))
+                peaks.append(steps[pk] * 60)
+        self.assertTrue(34 <= statistics.median(peak_ats) <= 40)
+        self.assertTrue(0.34 <= statistics.median(tpk60s) <= 0.40)
+        self.assertLessEqual(statistics.median(peaks), 4700)
 
     def test_long_move_minimum_arc(self):
         """Long non-drag, non-loose moves keep a natural minimum sideways arc; short/loose/drag stay exempt."""
@@ -396,12 +441,15 @@ class PlanTest(unittest.TestCase):
         sleeps, pressed, log = run_follow(hi.Hand)
         self.assertGreater(len(sleeps), len(plan) * 2)
         gaps = [b - a for a, b in zip(sleeps, sleeps[1:]) if b > a]
-        self.assertLessEqual(max(gaps), 0.0085)
+        self.assertLessEqual(max(gaps[:-1]), 0.0085)
+        self.assertLessEqual(max(gaps), 0.0105)
         self.assertEqual(len(pressed), 1)
         self.assertAlmostEqual(pressed[0][0], plan[press_at][0], places=6)
         self.assertEqual(pressed[0][1], (round(plan[press_at][1]), round(plan[press_at][2])))
         self.assertIn("late", log[0])
 
+        if importlib.util.find_spec("numpy"):
+            import numpy  # noqa: F401  (avoid mock.patch.dict unloading C-extension on exit)
         stubs = {}
         if "Xlib" not in sys.modules and not importlib.util.find_spec("Xlib"):
             for name in ("Xlib", "Xlib.ext", "Xlib.protocol"):
@@ -421,19 +469,44 @@ class PlanTest(unittest.TestCase):
                 self.assertAlmostEqual(x_pressed[0][0], plan[press_at][0], places=6)
                 self.assertIn("late", x_log[0])
 
-                # CursorWatch polls at 0.10 s instead of 0.030 s to cut Xvfb lock contention.
+                # X11Hand.follow toggles moving=True during motion and resets to False even on error.
+                xhand = object.__new__(rx.X11Hand)
+                xhand.log, xhand.t0, xhand.at = [], 0.0, None
+                xhand.check = lambda: None
+                seen_moving = []
+                xhand.put = lambda x, y: seen_moving.append(xhand.moving) or setattr(xhand, "at", (round(x), round(y)))
+                self.assertFalse(xhand.moving)
+                with mock.patch.object(hi, "_sleep_until", lambda t: None), \
+                        mock.patch.object(hi.time, "perf_counter", lambda: 0.0):
+                    xhand.follow(plan)
+                self.assertTrue(seen_moving and all(seen_moving))
+                self.assertFalse(xhand.moving)
+                xhand.put = lambda x, y: (_ for _ in ()).throw(RuntimeError("boom"))
+                with mock.patch.object(hi, "_sleep_until", lambda t: None), \
+                        mock.patch.object(hi.time, "perf_counter", lambda: 0.0):
+                    with self.assertRaises(RuntimeError):
+                        xhand.follow(plan)
+                self.assertFalse(xhand.moving)
+
+                # CursorWatch skips snap() and sleeps 0.03 s while hand.moving is True, and snaps at 0.10 s when idle.
                 watch = object.__new__(rx.CursorWatch)
                 watch.going = True
+                watch.hand = SimpleNamespace(moving=True)
                 watch.eye = SimpleNamespace(d=mock.Mock(), cursors={})
                 waits = []
 
                 def fake_sleep(dt):
                     waits.append(dt)
-                    watch.going = False
+                    if len(waits) == 2:
+                        watch.hand.moving = False
+                    elif len(waits) == 3:
+                        watch.going = False
 
-                with mock.patch.object(rx.X11Hand, "snap"), mock.patch.object(rx.time, "sleep", fake_sleep):
+                with mock.patch.object(rx.X11Hand, "snap") as snap_mock, \
+                        mock.patch.object(rx.time, "sleep", fake_sleep):
                     watch.run()
-                self.assertEqual(waits, [0.10])
+                self.assertEqual(waits, [0.03, 0.03, 0.10])
+                self.assertEqual(snap_mock.call_count, 1)
             finally:
                 if stubs:
                     if had_mod:
@@ -454,8 +527,8 @@ class PlanTest(unittest.TestCase):
             steps = [math.dist(a, b) for a, b in zip(points, points[1:])]
             residual = [steps[i] - statistics.mean(steps[i - 2:i + 3]) for i in range(2, len(steps) - 2)]
             correlations.append(statistics.correlation(residual[:-1], residual[1:]))
-        self.assertTrue(50 <= past <= 160)
-        self.assertTrue(45 <= crossed <= 190)
+        self.assertTrue(120 <= past <= 230)
+        self.assertTrue(45 <= crossed <= 220)
         self.assertGreater(statistics.median(correlations), 0)
         seed = next(s for s in range(200) if max(x for _, x, y in hi.plan_move(random.Random(s), 0, 100, 500, 100)) > 505)
         edge = hi.plan_move(random.Random(seed), 0, 100, 500, 100, bounds=(0, 0, 503, 200))
@@ -473,6 +546,22 @@ class PlanTest(unittest.TestCase):
             narrow = ui.aim((10, 10, 130, 30), text=True)
             hand.rng.seed(seed)
             self.assertEqual(narrow, ui.aim((10, 10, 130, 30)))
+
+    def test_aim_dispersion(self):
+        """Repeated clicks on tabs and wide inputs spread naturally across [0.15, 0.85] with sigma=0.16."""
+        hand = mock.Mock(rng=random.Random(42))
+        ui = record.Ui(hand, None, mock.Mock(left=0, top=0), None)
+        spans, all_y = [], []
+        for _ in range(1000):
+            ys = [ui.aim((600, 265, 90, 35))[1] for _ in range(4)]
+            spans.append(max(ys) - min(ys))
+            all_y.extend(ys)
+        self.assertGreaterEqual(statistics.median(spans), 10.0)
+        self.assertGreaterEqual(statistics.mean(s >= 15.0 for s in spans), 0.15)
+        self.assertGreater(max(all_y) - min(all_y), 22.0)
+        xs = [ui.aim((500, 510, 340, 36), text=False)[0] for _ in range(1000)]
+        self.assertGreaterEqual(statistics.pstdev(xs), 48.0)
+        self.assertGreater(max(xs) - min(xs), 215.0)
 
     def test_press_on_last_pixels(self):
         hand = object.__new__(hi.Hand)
@@ -498,27 +587,35 @@ class PlanTest(unittest.TestCase):
         hand.now.return_value = 0
         ui = record.Ui(hand, mock.Mock(), mock.Mock(left=0, top=0), None)
         for _ in range(30):
-            ui.read(0.65, 0.65)
+            ui.read(0.45, 0.45)
         hand.follow.assert_not_called()
         hand.wait.reset_mock()
+        pre_waits = []
+
+        def record_wait(lo, hi=None):
+            if lo < 0.59:
+                pre_waits.append(lo)
+
+        hand.wait.side_effect = record_wait
         for _ in range(400):
-            ui.read(0.80, 0.80)
-        self.assertTrue(95 <= hand.follow.call_count <= 165)
-        pre_waits = [c.args for c in hand.wait.call_args_list if len(c.args) == 2]
+            ui.read(0.60, 0.60)
+        self.assertTrue(115 <= hand.follow.call_count <= 190)
         self.assertEqual(len(pre_waits), hand.follow.call_count)
-        for lo_w, hi_w in pre_waits:
-            self.assertAlmostEqual(lo_w, 0.10 * 0.80, places=6)
-            self.assertAlmostEqual(hi_w, 0.28 * 0.80, places=6)
+        self.assertTrue(all(0.15 * 0.60 - 1e-9 <= w <= 0.65 * 0.60 + 1e-9 for w in pre_waits))
+        self.assertTrue(any(w < 0.25 * 0.60 for w in pre_waits) and any(w > 0.50 * 0.60 for w in pre_waits))
         mono = collinear = 0
-        dt_ratios = []
+        dt_ratios, dists, all_dts = [], [], []
         for call in hand.follow.call_args_list:
             plan = call.args[0]
-            self.assertIn(len(plan), (3, 4, 5))
-            self.assertTrue(0.10 <= plan[-1][0] <= 0.48)
-            self.assertTrue(1 <= math.dist(plan[-1][1:], hand.at) <= 5)
+            self.assertIn(len(plan), (3, 4, 5, 6))
+            self.assertTrue(0.10 <= plan[-1][0] <= 0.70)
+            d = math.dist(plan[-1][1:], hand.at)
+            dists.append(d)
+            self.assertTrue(3 <= d <= 12)
             dts = [plan[i][0] - plan[i - 1][0] for i in range(1, len(plan))]
+            all_dts.extend(dts)
             for dt in dts:
-                self.assertTrue(0.05 <= dt <= 0.12)
+                self.assertTrue(0.05 <= dt <= 0.14)
             dt_ratios.append(max(dts) / min(dts))
             steps = [(plan[i][1] - plan[i - 1][1], plan[i][2] - plan[i - 1][2]) for i in range(1, len(plan))]
             nzx = [dx for dx, _ in steps if dx]
@@ -529,6 +626,8 @@ class PlanTest(unittest.TestCase):
             if all(steps[0][0] * b[1] - steps[0][1] * b[0] == 0 for b in steps[1:]):
                 collinear += 1
         n_drifts = len(hand.follow.call_args_list)
+        self.assertGreaterEqual(max(dists), 8.0)
+        self.assertGreater(max(all_dts), 0.12)
         self.assertLess(mono / n_drifts, 0.35)
         self.assertLess(collinear / n_drifts, 0.15)
         self.assertGreaterEqual(statistics.median(dt_ratios), 1.35)
@@ -679,10 +778,49 @@ class PlanTest(unittest.TestCase):
             events[-1]["gap"] = 220.0
             paced = hi.set_pace(events, text, 90, random.Random(seed))
             gaps = [e["gap"] for e in paced[1:]]
-            self.assertGreaterEqual(min(gaps), 46)
+            self.assertGreaterEqual(min(gaps), 38)
             z1, z2 = paced[-2]["gap"], paced[-1]["gap"]
             self.assertTrue(72 <= z1 <= 110 and 72 <= z2 <= 110)
             self.assertLessEqual(abs(z2 - z1), 15)
+        # Longer text (>= 15 chars) keeps the 48 ms non-same-finger floor.
+        long_text = "target $48,000 on board"
+        for seed in range(1, 25):
+            rng = random.Random(seed)
+            events = [dict(k="char", ch=c, gap=rng.uniform(40, 220), hold=70) for c in long_text]
+            paced = hi.set_pace(events, long_text, 95, random.Random(seed))
+            self.assertGreaterEqual(min(e["gap"] for e in paced[1:]), 48)
+
+    def test_short_text_rhythm(self):
+        """Short phrases (< 15 chars) allow <60 ms cross-hand rolls and 150-260 ms word-boundary pauses."""
+        text = "on target"
+        cvs, lt60, ge150, wb_ge150, mins = [], 0, 0, 0, []
+        for seed in range(100):
+            rng = random.Random(seed)
+            events = [dict(k="char", ch=c, gap=rng.uniform(55, 195), hold=70) for c in text]
+            paced = hi.set_pace(events, text, 95, random.Random(seed))
+            gaps = [e["gap"] for e in paced[1:]]
+            cvs.append(statistics.pstdev(gaps) / statistics.mean(gaps))
+            lt60 += any(g < 60 for g in gaps)
+            ge150 += any(g >= 150 for g in gaps)
+            wb_ge150 += paced[3]["gap"] >= 150  # ' ' -> 't'
+            mins.append(min(gaps))
+        self.assertGreaterEqual(statistics.median(cvs), 0.35)
+        self.assertGreaterEqual(lt60 / 100, 0.55)
+        self.assertGreaterEqual(ge150 / 100, 0.95)
+        self.assertGreaterEqual(wb_ge150 / 100, 0.95)
+        self.assertLess(min(mins), 48)
+        if shutil.which("node"):
+            n_cvs, n_lt60, n_ge150 = [], 0, 0
+            for seed in range(40):
+                paced = hi.plan_typing(text, seed, wpm=95, typo=0, retype=0)
+                gaps = [e["gap"] for e in paced[1:]]
+                n_cvs.append(statistics.pstdev(gaps) / statistics.mean(gaps))
+                n_lt60 += any(g < 60 for g in gaps)
+                n_ge150 += any(g >= 150 for g in gaps)
+            self.assertGreaterEqual(statistics.median(n_cvs), 0.30)
+            self.assertGreaterEqual(statistics.mean(c >= 0.22 for c in n_cvs), 0.95)
+            self.assertGreaterEqual(n_lt60 / 40, 0.50)
+            self.assertGreaterEqual(n_ge150 / 40, 0.95)
 
     def test_presets_are_the_accepted_ones(self):
         self.assertEqual(hi.SPEEDS, {"fast": {"wpm": 95, "mouse": 1.0}})

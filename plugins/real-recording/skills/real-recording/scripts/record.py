@@ -230,7 +230,7 @@ class Ui:
         how many px across the target is."""
         x, y, w, h = self.box(target)
         g = self.hand.rng.gauss
-        fx, fy = (max(0.2, min(0.8, g(0.5, s))) for s in (0.11, 0.10))
+        fx, fy = (max(0.15, min(0.85, g(0.5, s))) for s in (0.16, 0.16))
         if text and w > 130:
             fx = self.hand.rng.uniform(0.08, 0.32)
         return x + w * fx, y + h * fy, min(w, h) or 40
@@ -256,37 +256,39 @@ class Ui:
         self.hand.scroll(notches)
 
     def _drift_plan(self, lo_sq=1, hi_sq=25, anchor=None, max_radius=6):
-        """Short 2-4 step random-walk drift with uneven intervals and occasional deflection or recoil."""
+        """Short 2-5 step random-walk drift with uneven intervals and occasional deflection or recoil."""
         hand = self.hand
         rng = hand.rng
         x, y = hand.at
         dirs = ((1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1))
         turns = (-1, 1, -1, 1, -1, 1, -2, 2, -3, 3, 4, 0, 0)
         r2 = max_radius * max_radius
+        wide = hi_sq > 25
 
         def within(px, py):
             return anchor is None or (px - anchor[0]) ** 2 + (py - anchor[1]) ** 2 <= r2
 
         fallback = None
         for attempt in range(48):
-            n = rng.choice((2, 3, 3, 4, 4))
+            n = rng.choice((2, 3, 3, 4, 4, 5)) if wide else rng.choice((2, 3, 3, 4, 4))
             h = rng.randrange(8)
             cx, cy = x, y
             pts = [(x, y)]
             steps = []
             for k in range(n):
+                mag = rng.choice((1, 2, 2, 3)) if wide else 1
                 if k == 0:
-                    cand = [i for i in range(8) if within(cx + dirs[i][0], cy + dirs[i][1])]
+                    cand = [i for i in range(8) if within(cx + dirs[i][0] * mag, cy + dirs[i][1] * mag)]
                     if not cand:
                         break
                     h = h if h in cand else rng.choice(cand)
                 else:
                     order = [((h + rng.choice(turns)) % 8) for _ in range(4)] + [(h + d) % 8 for d in (-1, 1, -2, 2, 4, 0)]
-                    nxt = next((i for i in order if within(cx + dirs[i][0], cy + dirs[i][1])), None)
+                    nxt = next((i for i in order if within(cx + dirs[i][0] * mag, cy + dirs[i][1] * mag)), None)
                     if nxt is None:
                         break
                     h = nxt
-                sx, sy = dirs[h]
+                sx, sy = dirs[h][0] * mag, dirs[h][1] * mag
                 cx, cy = cx + sx, cy + sy
                 pts.append((cx, cy))
                 steps.append((sx, sy))
@@ -310,7 +312,7 @@ class Ui:
             return None
         t, plan = 0.0, [(0.0, chosen[0][0], chosen[0][1])]
         for px, py in chosen[1:]:
-            t += rng.uniform(0.05, 0.12)
+            t += rng.uniform(0.05, 0.14)
             plan.append((t, px, py))
         return plan
 
@@ -320,9 +322,9 @@ class Ui:
         duration = hand.rng.uniform(lo, hi)
         end = hand.now() + duration
         if not hand.strokes:
-            if duration >= 0.70 and hand.at and self.page and hand.rng.random() < 0.32:
-                hand.wait(0.10 * duration, 0.28 * duration)
-                plan = self._drift_plan(1, 25)
+            if duration >= 0.48 and hand.at and self.page and hand.rng.random() < 0.38:
+                hand.wait(hand.rng.uniform(0.15, 0.65) * duration)
+                plan = self._drift_plan(9, 144)
                 if plan and self.same_place(plan):
                     hand.follow(plan)
             return hand.wait(max(0, end - hand.now()))

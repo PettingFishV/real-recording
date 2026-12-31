@@ -33,6 +33,11 @@ SLOWEST = 8
 T0 = time.time()
 
 
+def _max_pace(flow):
+    raw = getattr(flow, "MAX_PACE", None)
+    return SLOWEST if raw is None else max(1, min(SLOWEST, int(raw)))
+
+
 def say(text):
     print(f"> {text}", file=sys.stderr, flush=True)
 
@@ -124,7 +129,7 @@ def on_screen(ui):
 
 class Studio:
     def __init__(self, job):
-        self.job, self.logs, self.screen = job, open(OUT / "apps.log", "wb"), None
+        self.job, self.logs, self.screen, self.last_flow = job, open(OUT / "apps.log", "wb"), None, None
         self.set_pace(1)
         stage("screen up")
         self.pw = None
@@ -146,6 +151,7 @@ class Studio:
         flow = record.load_settings(args)
         if url:
             flow.URL = url  # also for a flow that names only BEFORE and AFTER
+        self.last_flow = flow
         return flow, args
 
     def begin(self, url, seed, fresh):
@@ -326,8 +332,9 @@ def run(job):
             if all(not qc.failed(t[-1]["checks"]) for t in taken.values()):
                 return verdict(job, taken, True)
             busy = [c for t in taken.values() for c in qc.failed(t[-1]["checks"]) if c[0] in qc.BUSY]
-            if busy and studio.screen.pace < SLOWEST:
-                studio.set_pace(min(2 * studio.screen.pace, SLOWEST))  # the same take, played slower: a busy machine then keeps up
+            max_pace = _max_pace(getattr(studio, "last_flow", None))
+            if busy and studio.screen.pace < max_pace:
+                studio.set_pace(min(2 * studio.screen.pace, max_pace))  # the same take, played slower: a busy machine then keeps up
                 continue
             if len(job.targets) == 1 or any(c[0].startswith("moves") for t in taken.values() for c in qc.failed(t[-1]["checks"])):
                 seed += 1

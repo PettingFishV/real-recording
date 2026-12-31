@@ -1,6 +1,7 @@
 """Lint, checks, choice of take and contact-sheet times. No packages needed."""
 import contextlib
 import copy
+import importlib.util
 import io
 import json
 import random
@@ -9,6 +10,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/real-recording/skills/real-recording/scripts"))
@@ -356,6 +358,91 @@ class CheckTest(unittest.TestCase):
         take = lambda repeats, *ok: {"repeats": repeats, "checks": [("c", o, "take", "") for o in ok]}
         self.assertEqual(qc.best([take(3, False, True), take(0, True, True), take(0, True, True)]), 1)
         self.assertEqual(qc.best([take(3, False), take(1, False), take(2, False)]), 1)
+
+
+class StudioMaxPaceTest(unittest.TestCase):
+    def _run_with_flow(self, flow_text, start_pace=1, tries=5):
+        if importlib.util.find_spec("numpy"):
+            import numpy  # noqa: F401  (avoid mock.patch.dict unloading C-extension on exit)
+        stubs = {}
+        for mod in ("Xlib", "Xlib.ext", "Xlib.protocol", "cv2", "av", "numpy"):
+            if mod not in sys.modules and not importlib.util.find_spec(mod.split(".")[0]):
+                stubs[mod] = mock.MagicMock()
+        with mock.patch.dict(sys.modules, stubs):
+            had_studio = "studio" in sys.modules
+            prev_studio = sys.modules.pop("studio", None)
+            had_rx = "record_x11" in sys.modules
+            prev_rx = sys.modules.pop("record_x11", None)
+            try:
+                import studio
+                with tempfile.TemporaryDirectory() as tmp:
+                    flow_path = Path(tmp) / "flow.py"
+                    flow_path.write_text(flow_text, encoding="utf-8")
+                    job = SimpleNamespace(
+                        flow=str(flow_path), targets=[("clip", "http://example.test/")],
+                        static=False, serve=None, user="viewer", seed=7, again=None,
+                        habits=None, strokes=None, speed="fast", set=[], size="1920x1080",
+                        fps=60, grab=None, tries=tries, pace=start_pace, look=False, dry=False,
+                        keep_raw=False,
+                    )
+                    paces_set = []
+                    take_paces = []
+
+                    class FakeStudio(studio.Studio):
+                        def __init__(self, j):
+                            self.job = j
+                            self.screen = SimpleNamespace(pace=1)
+                            self.last_flow = None
+
+                        def set_pace(self, p):
+                            paces_set.append(p)
+                            self.screen.pace = p
+
+                        def rehearse(self, url, seed):
+                            self.flow(url, seed)
+                            return ["end"], [], None, None, ""
+
+                        def take(self, name, url, seed, expected, last=True):
+                            self.flow(url, seed)
+                            take_paces.append(self.screen.pace)
+                            return {
+                                "name": name, "seed": seed, "pace": self.screen.pace,
+                                "out": Path(tmp), "repeats": 1,
+                                "checks": [("no repeated frames", False, "take", "busy")],
+                            }
+
+                        def close(self):
+                            pass
+
+                    with mock.patch.object(studio, "Studio", FakeStudio), \
+                            mock.patch.object(studio, "verdict", return_value={"pass": False}), \
+                            mock.patch.object(studio, "say"):
+                        studio.run(job)
+                    return paces_set, take_paces
+            finally:
+                if stubs:
+                    if had_studio:
+                        sys.modules["studio"] = prev_studio
+                    else:
+                        sys.modules.pop("studio", None)
+                    if had_rx:
+                        sys.modules["record_x11"] = prev_rx
+                    else:
+                        sys.modules.pop("record_x11", None)
+
+    def test_max_pace_caps_escalation(self):
+        paces_set, take_paces = self._run_with_flow("MAX_PACE = 2\n" + GOOD, start_pace=1, tries=4)
+        self.assertEqual(paces_set, [2])
+        self.assertEqual(take_paces, [1, 2, 2, 2])
+        # Starting at MAX_PACE never escalates further.
+        paces_set2, take_paces2 = self._run_with_flow("MAX_PACE = 2\n" + GOOD, start_pace=2, tries=3)
+        self.assertEqual(paces_set2, [2])
+        self.assertEqual(take_paces2, [2, 2, 2])
+
+    def test_default_pace_escalates_to_slowest(self):
+        paces_set, take_paces = self._run_with_flow(GOOD, start_pace=1, tries=5)
+        self.assertEqual(paces_set, [2, 4, 8])
+        self.assertEqual(take_paces, [1, 2, 4, 8, 8])
 
 
 if __name__ == "__main__":
