@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Planned pointer: move durations vary more, some corrections show their own speed peak, and a resting hand sometimes moves 12-90 px to bare page. A click waits for a tooltip over its target to go.
+- Planned typing: in short phrases, keys of one hand are at least 55 ms apart.
+- The same seed now gives a different plan.
 - The lint step refuses a flow, or a page made for it, that draws on the picture: click rings, key displays, lists of keys or clicks, captions. `--owner-approved-overlay REASON` is the only way past it, and `verdict.json` keeps the reason.
 - `--real-desktop`: `REALREC_SCREEN_COMMAND` switches a virtual display on before a take and off after it.
 - `--real-desktop`: records with the lid closed, when your own windows share the virtual display, and opens local `file:` pages.

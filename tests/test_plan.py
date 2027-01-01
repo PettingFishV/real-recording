@@ -32,7 +32,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "eab659d549f77071")
+        self.assertEqual(digest(motion(7)), "19ff268ee1344d19")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -50,7 +50,7 @@ class PlanTest(unittest.TestCase):
             self.assertLess(max(b - a for a, b in zip(changes, changes[1:])), 0.3)
         self.assertEqual(sum(m["corrections"] >= 2 for m in shapes), 0)
         self.assertLessEqual(statistics.mean(m["corrections"] > 0 for m in shapes), 0.42)
-        self.assertTrue(34 <= statistics.median(m["peak_at"] for m in shapes) <= 40)
+        self.assertTrue(31 <= statistics.median(m["peak_at"] for m in shapes) <= 40)
 
     def test_distance_scaling_peak_speed_and_mixed_pauses(self):
         """Throw duration scales gently with distance; peak speeds stay human; pauses mix overlap and brief stops."""
@@ -97,7 +97,7 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(med_dur[300] < med_dur[650] < med_dur[930] < med_dur[1100])
         self.assertTrue(0.28 <= statistics.median(all_tpk) <= 0.45)
         self.assertTrue(1.7 <= statistics.median(all_ratio) <= 3.5)
-        self.assertEqual(sum(all_z3), 0)
+        self.assertLessEqual(statistics.mean(all_z3), 0.01)  # two strokes barely joined, now and then
         # Fast flow scale (0.78) at 1100 px stays within 275-325 ms throw, <=7000 px/s median, <=135 px p95 step.
         rng = random.Random(42)
         throws, vmaxs, max_steps = [], [], []
@@ -119,10 +119,11 @@ class PlanTest(unittest.TestCase):
             max_steps.append(max(steps))
         self.assertTrue(275 <= statistics.median(throws) <= 325)
         self.assertLessEqual(statistics.median(vmaxs), 7000)
-        self.assertLessEqual(sorted(max_steps)[int(0.95 * len(max_steps))], 135)
+        self.assertLessEqual(sorted(max_steps)[int(0.95 * len(max_steps))], 145)
+        self.assertLessEqual(sorted(max_steps)[int(0.99 * len(max_steps))], 10000 / 60)
 
     def test_blended_corrections_no_inflight_dead_stops(self):
-        """All corrective legs overlap deeply, eliminating >=2-frame dead stops; size >= 36 caps fixes at 1."""
+        """Corrections join the throw, some barely; >=2-frame stops stay rare; size >= 36 caps fixes at 1."""
         for size in (40, 60, 16):
             z2, z3, bimodal, non_ov_corr, corr2, leg_counts = [], [], [], [], [], []
             orig_sample = hi._sample_legs
@@ -173,11 +174,12 @@ class PlanTest(unittest.TestCase):
                                 deep = True
                                 break
                         bimodal.append(deep)
-            self.assertEqual(sum(z3), 0, f"size={size} had >=3-frame dead stops")
-            self.assertEqual(sum(z2), 0, f"size={size} had >=2-frame dead stops")
+            self.assertLessEqual(statistics.mean(z3), 0.005, f"size={size} had >=3-frame dead stops")
+            self.assertLessEqual(statistics.mean(z2), 0.03, f"size={size} had >=2-frame dead stops")
             self.assertLessEqual(statistics.mean(bimodal), 0.01)
             self.assertEqual(sum(corr2), 0)
-            self.assertLessEqual(statistics.mean(non_ov_corr), 0.05)
+            # The last approach shows its own speed peak in part of the corrected moves.
+            self.assertTrue(0.15 <= statistics.mean(non_ov_corr) <= 0.40)
             if size >= 36:
                 self.assertEqual(max(leg_counts), 2)
             else:
@@ -234,7 +236,7 @@ class PlanTest(unittest.TestCase):
                             ro = max(ro, max(vs[k] / vs[k - 1], vs[k - 1] / vs[k]))
                 ct_oscs.append(ct)
                 rev_oscs.append(ro)
-            self.assertLessEqual(rev3 / len(specs), 0.10)
+            self.assertLessEqual(rev3 / len(specs), 0.35)  # a second speed peak counts as reversals
             self.assertLessEqual(statistics.median(ct_oscs), 1.06)
             self.assertLessEqual(statistics.median(rev_oscs), 1.06)
 
@@ -410,8 +412,12 @@ class PlanTest(unittest.TestCase):
             rng = random.Random(42)
             devs = [max(abs(y - 300) for _, _, y in hi.plan_move(rng, 200, 300, 200 + dist, 300, size=40, scale=0.78))
                     for _ in range(300)]
-            self.assertTrue(0.006 <= min(devs) / dist <= 0.014)
-            self.assertTrue(0.010 <= sorted(devs)[15] / dist <= 0.022)
+            if dist >= 600:  # never a ruler line across the screen
+                self.assertTrue(14 <= min(devs) <= 22)
+                self.assertTrue(16 <= sorted(devs)[15] <= 26)
+            else:
+                self.assertTrue(0.006 <= min(devs) / dist <= 0.014)
+                self.assertTrue(0.010 <= sorted(devs)[15] / dist <= 0.022)
             self.assertTrue(0.03 <= statistics.median(devs) / dist <= 0.075)
         # Short moves, loose moves, and drags (care > 1) can still draw near-straight paths.
         for kwargs in (dict(x1=380), dict(x1=1100, loose=True), dict(x1=1100, care=5)):
@@ -656,32 +662,30 @@ class PlanTest(unittest.TestCase):
             ui.read(0.35, 0.35)
         self.assertGreater(len(drifts), 60)
 
-        # Long pauses get a higher drift chance after a still read.
+        # A pointer that has not moved for 0.9 s drifts more surely than one that just did.
         drifts.clear()
         margins = []
         after_still, after_motion = [], []
-        previous = None
-        for _ in range(400):
+        for i in range(800):
             clock[0] = 0.0
             hand.at = (20, 30)
+            hand.moved = -2.0 if i % 2 else -0.1
             before = len(drifts)
-            ui.read(0.60, 0.60)
-            if previous is not None:
-                (after_motion if previous else after_still).append(len(drifts) > before)
-            previous = len(drifts) > before
+            ui.read(0.50, 0.50)
+            (after_still if i % 2 else after_motion).append(len(drifts) > before)
             if len(drifts) > before:
                 start_t, end_t, plan = drifts[-1]
                 self.assertGreaterEqual(start_t, 0.04 - 1e-9)
                 margins.append(clock[0] - end_t)
                 self.assertLessEqual(math.dist(plan[-1][1:], (20, 30)), 6.0 + 1e-9)
-        self.assertGreater(len(after_still), 50)
-        self.assertTrue(0.88 <= statistics.mean(after_still) < 1.0)
-        self.assertTrue(0.63 <= statistics.mean(after_motion) <= 0.81)
+        hand.moved = None
+        self.assertTrue(0.92 <= statistics.mean(after_still) < 1.0)
+        self.assertTrue(0.78 <= statistics.mean(after_motion) <= 0.90)
         self.assertGreaterEqual(min(margins), 0.06 - 1e-6)
         self.assertLess(min(margins), 0.14)
         self.assertGreater(statistics.mean(m < 0.22 for m in margins), 0.20)
 
-        # Long >= 1.1 s pauses run a second drift segment at ~40% of drifted pauses.
+        # Pauses of 0.90 s and more run a second drift segment at ~65% of drifted pauses.
         seg_counts, long_tails = [], []
         for _ in range(400):
             clock[0] = 0.0
@@ -692,7 +696,7 @@ class PlanTest(unittest.TestCase):
             seg_counts.append(n_seg)
             if n_seg:
                 long_tails.append(clock[0] - drifts[-1][1])
-        self.assertTrue(0.18 <= seg_counts.count(2) / 400 <= 0.40)
+        self.assertTrue(0.40 <= seg_counts.count(2) / 400 <= 0.65)
         self.assertGreaterEqual(min(long_tails), 0.06 - 1e-6)
 
         # When first plan fails same_place, falls back to narrow (2, 25) plan.
@@ -708,7 +712,7 @@ class PlanTest(unittest.TestCase):
             clock[0] = 0.0
             hand.at = (20, 30)
             calls[0] = 0
-            ui.read(0.70, 0.70)
+            ui.read(0.55, 0.55)  # too short for a reposition, which would ask the page as well
         self.assertGreater(len(drifts), 30)
         for _, _, plan in drifts:
             d = math.dist(plan[-1][1:], (20, 30))
@@ -997,8 +1001,11 @@ class PlanTest(unittest.TestCase):
 
         orig_sample = hi._sample_legs
 
+        single = []
+
         def sample_no_tremor(x0, y0, x1, y1, legs, phase, side, waves, s2, wobble=1.0, s2_blend=0.05,
                              tremor=0.0, waves2=0.0, phase2=0.0, pace_wobble=0.0015):
+            single.append(len(legs) == 1)
             return orig_sample(x0, y0, x1, y1, legs, phase, side, waves, s2, wobble, s2_blend, 0.0, 0.0, 0.0,
                                pace_wobble=pace_wobble)
 
@@ -1007,11 +1014,13 @@ class PlanTest(unittest.TestCase):
             d = random.Random(7000 + s).uniform(150, 500)
             pts_on = hi.plan_move(random.Random(8000 + s), 200, 300, 200 + d, 300, size=40, scale=0.78, bounds=(0, 0, 1920, 1080))
             r_on, v_on = quad_rms_and_rough(pts_on)
-            rmss_on.append(r_on)
-            roughs_on.append(v_on)
             with mock.patch.object(hi, "_sample_legs", sample_no_tremor):
                 pts_off = hi.plan_move(random.Random(8000 + s), 200, 300, 200 + d, 300, size=40, scale=0.78, bounds=(0, 0, 1920, 1080))
             r_off, v_off = quad_rms_and_rough(pts_off)
+            if not single[-1]:
+                continue  # a correction bends the path far more than the tremor does
+            rmss_on.append(r_on)
+            roughs_on.append(v_on)
             rmss_off.append(r_off)
             roughs_off.append(v_off)
         self.assertTrue(1.1 <= statistics.median(rmss_on) <= 3.0)
@@ -1103,6 +1112,108 @@ class PlanTest(unittest.TestCase):
             res = json.loads(r.stdout)
             self.assertEqual(res, {"chrome": True, "cross": False, "same": True, "diff": False,
                                    "all_null": True, "siblings": True, "hosts": False})
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_same_place_hosts_and_bare_panel_shift(self):
+        captured = []
+        page = mock.Mock()
+        page.evaluate.side_effect = lambda js, spots: captured.append(js) or True
+        ui = record.Ui(mock.Mock(strokes=None), page, SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
+        ui.same_place([(0, 10, 10), (0.2, 11, 10)])
+        for part in (".ant-select-selector", ".ant-select-item", ".viztype-selector-container"):
+            self.assertIn(part, captured[-1])
+        # x picks the element: two bare ones of one panel, then a button.
+        script = (
+            "global.window = { innerWidth: 1200, innerHeight: 800 };\n"
+            "const panel = {}, button = {};\n"
+            "const bare = () => ({ closest: s => s.includes('tabpanel') ? panel : null });\n"
+            "const a = bare(), b = bare(), c = { closest: () => button };\n"
+            "global.document = { elementFromPoint: x => x < 500 ? a : (x < 900 ? b : c) };\n"
+            "const fn = " + captured[-1] + ";\n"
+            "console.log(JSON.stringify([fn([[499, 9], [501, 9]]), fn([[498, 9], [502, 9]]), fn([[899, 9], [901, 9]])]));\n"
+        )
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(r.stdout), [True, False, False])
+
+    def test_reposition_lands_on_bare_page_only(self):
+        hand = mock.Mock(rng=random.Random(9), at=(600, 400), strokes=None, bounds=(0, 0, 1920, 1080),
+                         speed=hi.SPEEDS["fast"], mouse_habits=hi.PLAIN)
+        page = mock.Mock()
+        ui = record.Ui(hand, page, SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
+        page.evaluate.side_effect = lambda js, arg: "blank" if arg[0][0] > 600 else ""
+        spans = []
+        for _ in range(200):
+            plan = ui._reposition_plan()
+            if plan:
+                self.assertGreater(plan[-1][1], 600)
+                spans.append(math.dist((600, 400), plan[-1][1:]))
+        self.assertGreater(len(spans), 180)
+        self.assertTrue(all(11 <= d <= 91 for d in spans))
+        self.assertTrue(30 <= statistics.median(spans) <= 55)
+        # Six in ten lean towards the next target.
+        page.evaluate.side_effect = lambda js, arg: "blank"
+        towards = sum(ui._reposition_plan(toward=(1500, 400))[-1][1] > 600 for _ in range(400)) / 400
+        self.assertTrue(0.70 <= towards <= 0.90)
+        page.evaluate.side_effect = lambda js, arg: ""
+        self.assertIsNone(ui._reposition_plan())
+        # At most five a take, and none with recorded strokes.
+        page.evaluate.side_effect = lambda js, arg: "blank"
+        self.assertEqual(sum(bool(ui._reposition(1.0)) for _ in range(20)), 5)
+        ui._repositions, hand.strokes = 0, mock.Mock()
+        self.assertIsNone(ui._reposition(1.0))
+
+    def test_click_moves_off_a_tooltip_first(self):
+        clock, shown = [0.0], [3]
+        hand = mock.Mock(rng=random.Random(4), at=(600, 200), strokes=None, bounds=(0, 0, 1920, 1080),
+                         speed=hi.SPEEDS["fast"], mouse_habits=hi.PLAIN)
+        hand.now.side_effect = lambda: clock[0]
+        hand.wait.side_effect = lambda lo, hi_v=None: clock.__setitem__(0, clock[0] + lo)
+        page = mock.Mock()
+
+        def evaluate(js, arg):
+            if js == record.BLANK_JS:
+                return "blank"
+            if js == record.COVERED_JS:
+                shown[0] -= 1
+                return "covered" if shown[0] >= 0 else ""
+            return False
+
+        page.evaluate.side_effect = evaluate
+        ui = record.Ui(hand, page, SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
+        ui.click((600, 250, 80, 30))
+        self.assertEqual([c[0] for c in hand.method_calls if c[0] in ("follow", "click")], ["follow", "click"])
+        self.assertTrue(60 <= math.dist((600, 200), hand.follow.call_args.args[0][-1][1:]) <= 161)
+        self.assertLess(clock[0], 1.5)
+        # A tooltip that stays is given 1.5 s, and the click still happens.
+        shown[0], clock[0] = 10 ** 6, 0.0
+        ui.click((600, 250, 80, 30))
+        self.assertTrue(1.5 <= clock[0] <= 1.6)
+
+    def test_reaim_moves_a_pointer_that_rests_off_middle(self):
+        hand = mock.Mock(rng=random.Random(6), at=(610, 310), strokes=None)
+        ui = record.Ui(hand, None, mock.Mock(left=0, top=0), None)
+        card = (600, 300, 120, 100)
+        for _ in range(50):
+            ui.click(card, reaim=True)
+            self.assertTrue(14 <= math.dist((610, 310), hand.click.call_args.args[:2]) <= 36)
+        hand.at = (662, 352)
+        ui.click(card, reaim=True)
+        self.assertEqual(hand.click.call_args.args[:2], (662, 352))
+
+    def test_move_durations_spread(self):
+        times = [hi.plan_move(random.Random(s), 0, 300, 800, 300, size=40, loose=True)[-1][0] for s in range(400)]
+        self.assertGreater(statistics.pstdev(times) / statistics.mean(times), 0.15)
+
+    def test_same_hand_keys_keep_apart_in_short_text(self):
+        def gaps(a, b):
+            out = []
+            for seed in range(200):
+                events = [dict(k="char", ch=c, gap=20, hold=60) for c in (a, b, a, b)]
+                out += [e["gap"] for e in hi.set_pace(events, "abab", 400, random.Random(seed))[1:]]
+            return min(out)
+
+        self.assertGreaterEqual(gaps("a", "r"), 55 - 1e-9)  # one hand, two fingers
+        self.assertLess(gaps("a", "k"), 40)  # two hands
 
     def test_wait_until_drifts_only_after_threshold_and_skips_errors(self):
         clock = [0.0]
@@ -1246,7 +1357,7 @@ class PlanTest(unittest.TestCase):
             wb_ge150 += paced[3]["gap"] >= 150  # ' ' -> 't'
             mins.append(min(gaps))
         self.assertGreaterEqual(statistics.median(cvs), 0.35)
-        self.assertGreaterEqual(lt60 / 100, 0.55)
+        self.assertGreaterEqual(lt60 / 100, 0.25)
         self.assertGreaterEqual(ge150 / 100, 0.95)
         self.assertGreaterEqual(wb_ge150 / 100, 0.95)
         self.assertLess(min(mins), 48)
@@ -1260,7 +1371,7 @@ class PlanTest(unittest.TestCase):
                 n_ge150 += any(g >= 150 for g in gaps)
             self.assertGreaterEqual(statistics.median(n_cvs), 0.30)
             self.assertGreaterEqual(statistics.mean(c >= 0.22 for c in n_cvs), 0.95)
-            self.assertGreaterEqual(n_lt60 / 40, 0.50)
+            self.assertGreaterEqual(n_lt60 / 40, 0.25)
             self.assertGreaterEqual(n_ge150 / 40, 0.95)
 
     def test_presets_are_the_accepted_ones(self):

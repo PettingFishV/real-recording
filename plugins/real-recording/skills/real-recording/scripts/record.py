@@ -149,6 +149,28 @@ def bring_up(hwnd, x, y):
         raise RuntimeError("another window covers the one to record")
 
 
+# What answers the pointer: a move stays over one of these, and a rest is taken beside them.
+HOSTS = ("button,a,[role=tab],[role=button],[role=option],input,textarea,select,[aria-label],.ant-select-selector,.ant-select-item,.viztype-selector-container")
+
+# Whether a visible tooltip lies over the page point p. Tooltips often have pointer-events: none, which
+# elementFromPoint looks through.
+COVERED_JS = """p => [...document.querySelectorAll('[role=tooltip]')].some(t => {
+  const r = t.getBoundingClientRect(), s = getComputedStyle(t);
+  return s.visibility !== 'hidden' && s.display !== 'none' && +s.opacity > 0.05 && r.width > 0 && r.height > 0
+    && p[0] >= r.left && p[0] <= r.right && p[1] >= r.top && p[1] <= r.bottom;
+}) ? 'covered' : ''"""
+
+# Whether the page point p is bare: a container with no text of its own and nothing that answers the pointer.
+BLANK_JS = """([p, hosts]) => {
+  const el = document.elementFromPoint(...p);
+  if (!el || p[0] < 0 || p[1] < 0 || p[0] >= window.innerWidth || p[1] >= window.innerHeight) return '';
+  if (el.closest(hosts + ',label,[role=menuitem],[role=tooltip],[title],[data-tooltip],.ant-tooltip-open,'
+      + '.ant-tooltip-trigger,.ant-select,img,svg,canvas,video,iframe')) return '';
+  if ([...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) return '';
+  return ['', 'auto', 'default'].includes(getComputedStyle(el).cursor) ? 'blank' : '';
+}"""
+
+
 class Ui:
     """Turns page elements into screen pixels and hands them to the Hand."""
 
@@ -156,7 +178,7 @@ class Ui:
         self.hand, self.page, self.area, self.out = hand, page, area, out
         self.ox, self.oy, self.dpr = area.left, area.top, 1.0
         self.t0, self.marks = time.perf_counter(), []
-        self._still_read = False
+        self._repositions = 0
 
     def calibrate(self):
         """Find where the page's (0, 0) is on screen from one real mouse move."""
@@ -186,16 +208,25 @@ class Ui:
         self.marks.append((name, time.perf_counter() - self.t0))
         print(f"T {self.marks[-1][1]:5.1f} {name}", flush=True)
 
-    def wait_until(self, condition, timeout=15, settle=(0.25, 0.45)):
-        """Poll condition() (read state only), then pause briefly. Returns its value."""
+    def wait_until(self, condition, timeout=15, settle=(0.25, 0.45), toward=None):
+        """Poll condition() (read state only), then pause briefly. Returns its value.
+        toward: the target that comes next, if the hand may already edge towards it."""
         start = time.perf_counter()
         end = start + timeout
         next_drift = start + self.hand.rng.uniform(0.28, 0.45)
-        anchor = self.hand.at
+        anchor, asked = self.hand.at, False
         while not (got := condition()):
             now = time.perf_counter()
             if now > end:
                 raise RuntimeError(f"still waiting after {timeout} s")
+            if not asked and now - start >= 0.6:
+                asked = True
+                plan = self._reposition(0.35, toward)
+                if plan:
+                    self.hand.follow(plan)
+                    anchor = self.hand.at
+                    next_drift = time.perf_counter() + self.hand.rng.uniform(0.42, 0.58)
+                    continue
             if now >= next_drift:
                 if anchor is None and self.hand.at:
                     anchor = self.hand.at
@@ -243,8 +274,12 @@ class Ui:
         """loose: no exact target, as when the pointer only gets out of the way."""
         self.hand.move(*self.aim(target), loose=loose)
 
-    def click(self, target, times=1, text=False):
+    def click(self, target, times=1, text=False, reaim=False):
+        """reaim: a pointer already inside the target but well off its middle still makes a short move."""
         bx, by, bw, bh = self.box(target)
+        if self._covered(bx + bw / 2, by + bh / 2):
+            self._uncover(bx + bw / 2, by + bh / 2)
+            bx, by, bw, bh = self.box(target)
         x, y, size = self._aim_box(bx, by, bw, bh, text=text)
         glide = not text and (hasattr(target, "bounding_box") or len(target) == 4)
         at = self.hand.at
@@ -252,6 +287,10 @@ class Ui:
                 and bx + 2 <= at[0] <= bx + bw - 2
                 and by + 2 <= at[1] <= by + bh - 2):
             x, y = at[0], at[1]
+            far = math.hypot(bx + bw / 2 - x, by + bh / 2 - y)
+            if reaim and far > 12:
+                step = min(far, self.hand.rng.uniform(15, 35)) / far
+                x, y = x + (bx + bw / 2 - x) * step, y + (by + bh / 2 - y) * step
         self.hand.click(x, y, size, times=times, glide=glide)
         at = self.hand.at
         if (not self.hand.strokes and self.page
@@ -260,6 +299,71 @@ class Ui:
             plan = self._drift_plan(1, 4, anchor=at, max_radius=2, style="small")
             if plan and self.same_place(plan):
                 self.hand.follow(plan)
+
+    def _page_point(self, x, y):
+        return [(x - self.ox) / self.dpr, (y - self.oy) / self.dpr]
+
+    def _covered(self, x, y):
+        """Whether a visible tooltip lies over the screen point."""
+        if not self.page:
+            return False
+        try:
+            return self.page.evaluate(COVERED_JS, self._page_point(x, y)) == "covered"
+        except Exception:
+            return False  # the page is reloading
+
+    def _uncover(self, x, y):
+        """Move off whatever holds a tooltip over (x, y), and give it up to 1.5 s to go."""
+        hand = self.hand
+        if hand.at and (spot := self._blank_spot((60, 160, 100))):
+            hand.follow(self._loose_plan(spot))
+        end = hand.now() + 1.5
+        while self._covered(x, y) and hand.now() < end:
+            hand.wait(0.05)
+
+    def _blank_spot(self, distance, toward=None):
+        """A bare screen point at triangular(*distance) (low, high, mode) px from the pointer, or None.
+        Six in ten lean towards `toward`."""
+        rng, (x, y) = self.hand.rng, self.hand.at
+        aim = None
+        if toward is not None and rng.random() < 0.6:
+            try:
+                bx, by, bw, bh = self.box(toward)
+                aim = math.atan2(by + bh / 2 - y, bx + bw / 2 - x)
+            except Exception:
+                pass  # not on the page yet
+        for i in range(10):
+            far = rng.triangular(*distance)
+            turn = aim + rng.gauss(0, 0.4) if aim is not None and i < 5 else rng.uniform(0, math.tau)
+            px, py = round(x + far * math.cos(turn)), round(y + far * math.sin(turn))
+            if not self._in_screen(px, py):
+                continue
+            try:
+                if self.page.evaluate(BLANK_JS, [self._page_point(px, py), HOSTS]) == "blank":
+                    return px, py
+            except Exception:
+                return None
+        return None
+
+    def _reposition_plan(self, toward=None):
+        """A middle-sized move to a bare spot, as a resting hand shifts its grip on the mouse."""
+        if not self.page or not self.hand.at:
+            return None
+        spot = self._blank_spot((12, 90, 28), toward)
+        return spot and self._loose_plan(spot)
+
+    def _loose_plan(self, spot):
+        hand = self.hand
+        return hi.plan_move(hand.rng, *hand.at, *spot, 40, hand.speed["mouse"], 1.0, True, hand.mouse_habits, hand.bounds)
+
+    def _reposition(self, chance, toward=None):
+        """The plan of a reposition, this often and at most five times a take."""
+        if self.hand.strokes or self._repositions >= 5 or not self.hand.at or self.hand.rng.random() >= chance:
+            return None
+        plan = self._reposition_plan(toward)
+        if plan:
+            self._repositions += 1
+        return plan
 
     def drag(self, start, end, keys=()):
         (x0, y0, size), (x1, y1, _) = self.aim(start), self.aim(end)
@@ -402,27 +506,36 @@ class Ui:
         return plan
 
     def _pick_read_drift(self, budget, anchor):
-        for lo_sq, hi_sq in ((1, 36), (2, 25)):
-            plan = self._drift_plan(lo_sq, hi_sq, anchor=anchor, max_radius=6)
-            if plan and plan[-1][0] > budget:
-                plan = self._drift_plan(lo_sq, hi_sq, anchor=anchor, max_radius=6, style="twitch")
+        """Several tries, then smaller ones: at the edge of a control most directions leave it."""
+        for i in range(10):
+            lo_sq, hi_sq, radius, style = (1, 36, 6, None) if i % 2 == 0 else (2, 25, 6, None)
+            if i >= 5:
+                lo_sq, hi_sq, radius, style = 1, 4, 3, "twitch" if i % 2 else "small"
+            plan = self._drift_plan(lo_sq, hi_sq, anchor=anchor, max_radius=radius, style=style)
+            if plan and plan[-1][0] > budget and style != "twitch":
+                plan = self._drift_plan(lo_sq, hi_sq, anchor=anchor, max_radius=radius, style="twitch")
             if plan and plan[-1][0] <= budget and self.same_place(plan):
                 return plan
         return None
 
-    def read(self, lo=0.8, hi=1.2, drift=True):
-        """Give the viewer time to read. A small shift must stay over the same element or outside the page."""
+    def read(self, lo=0.8, hi=1.2, drift=True, reposition=True, toward=None):
+        """Give the viewer time to read. A small shift must stay over the same element or outside the page.
+        A longer pause may also move the pointer to a bare spot nearby, towards `toward` if given;
+        reposition=False where the pointer must stay, as on a hover."""
         hand = self.hand
         duration = hand.rng.uniform(lo, hi)
         end = hand.now() + duration
         if not hand.strokes:
-            long_read = duration >= 0.45
-            chance = 0.95 if long_read and self._still_read else 0.72
-            if long_read:
-                self._still_read = True
-            if drift and duration >= 0.30 and hand.at and self.page and hand.rng.random() < chance:
+            moved = getattr(hand, "moved", None)
+            still = duration >= 0.35 and isinstance(moved, float) and hand.now() - moved > 0.9
+            chance = 0.95 if still else 0.85
+            if drift and reposition and duration >= 0.6 and self.page and (plan := self._reposition(0.25, toward)):
+                if plan[-1][0] < end - hand.now() - 0.2:
+                    hand.wait(hand.rng.uniform(0.08, max(0.08, 0.4 * (end - hand.now() - plan[-1][0]))))
+                    hand.follow(plan)
+            elif drift and duration >= 0.30 and hand.at and self.page and hand.rng.random() < chance:
                 anchor = hand.at
-                two = duration >= 1.1 and hand.rng.random() < 0.40
+                two = duration >= 0.90 and hand.rng.random() < 0.65
                 for seg in range(2 if two else 1):
                     rem = end - hand.now()
                     tail = hand.rng.uniform(0.06, 0.28)
@@ -440,8 +553,6 @@ class Ui:
                     hi_wait = min(avail, 0.38 * rem) if two and seg == 0 else avail
                     hand.wait(hand.rng.uniform(lead_lo, max(lead_lo, hi_wait)))
                     hand.follow(plan)
-                    if long_read:
-                        self._still_read = False
             return hand.wait(max(0, end - hand.now()))
         hand.wait(0.3, 0.6)
         if hand.rng.random() < 0.5 and hand.at and hand.bounds and (plan := hand.strokes.fidget(hand.rng, *hand.at, hand.bounds)):
@@ -465,14 +576,19 @@ class Ui:
         """Whether the pointer stays over one element all the way, or entirely outside the page viewport."""
         if not self.page or not plan:
             return False
-        spots = [[(x - self.ox) / self.dpr, (y - self.oy) / self.dpr] for _, x, y in plan]
+        spots = [self._page_point(x, y) for _, x, y in plan]
         try:
             return bool(self.page.evaluate(
                 "s => { const out = p => p[0] < 0 || p[1] < 0 || p[0] >= window.innerWidth || p[1] >= window.innerHeight; "
                 "if (s.every(out)) return true; "
                 "if (s.some(out)) return false; "
-                "const host = el => el?.closest?.('button,a,[role=tab],[role=button],[role=option],input,textarea,select,[aria-label]') || el; "
-                "const e = s.map(p => host(document.elementFromPoint(...p))); return e.every(x => x === e[0]); }",
+                "const live = el => el?.closest?.('" + HOSTS + "'); "
+                "const raw = s.map(p => document.elementFromPoint(...p)), e = raw.map(el => live(el) || el); "
+                "if (e.every(x => x === e[0])) return true; "
+                # Bare parts of one panel answer nothing, so a shift of 3 px across them shows nothing new.
+                "const panel = el => el?.closest?.('[role=dialog],[role=tabpanel],.ant-modal,section,aside,main,body'); "
+                "return raw.every(el => !live(el) && panel(el) && panel(el) === panel(raw[0])) "
+                "&& s.every(p => Math.hypot(p[0] - s[0][0], p[1] - s[0][1]) <= 3); }",
                 spots))
         except Exception:
             x0, y0 = plan[0][1], plan[0][2]

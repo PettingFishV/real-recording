@@ -79,7 +79,7 @@ class X11Hand(hi.Hand):
         if self.bounds:
             x, y = hi._clip(x, self.bounds[0], self.bounds[2] - 1), hi._clip(y, self.bounds[1], self.bounds[3] - 1)
         self._fake(X.MotionNotify, x=x, y=y)
-        self.at = (x, y)
+        self.at, self.moved = (x, y), self.now()
         self.trail.append((time.time(), x, y))
 
     def _mouse(self, flags, x=0, y=0, data=0):

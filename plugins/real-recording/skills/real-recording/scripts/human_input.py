@@ -119,7 +119,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
         pace = max(min(pace, 0.5), pace * _clip(rng.lognormvariate(0, 0.3 * (own["spread"] - 1)), 0.75, 1.7))
     scale *= pace  # never under half the preset: the recorder then drops frames, and an eye loses the pointer
     # Throw duration grows gently with distance so long throws stay crisp without spiking past human speeds.
-    first = 0.220 * (dist / 300) ** 0.45 * _clip(rng.lognormvariate(0, 0.085 * min(1, own["spread"])), 0.95, 1.22) * own["throw"]
+    first = 0.220 * (dist / 300) ** 0.45 * _clip(rng.lognormvariate(0, 0.19 * min(1, own["spread"])), 0.78, 1.55) * own["throw"]
     small = _clip(1 - (size - 16) / 36, 0, 1)
     draw = rng.random()
     far = _clip((dist - 450) / 250, 0, 1)
@@ -196,11 +196,12 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             a, b = 0.0, dur0
             wide = max(1, own["bend"])
             if dist >= SHORT_MOVE:
-                sigma = 0.020 if rng.random() < 0.35 else 0.065
+                long = dist >= 600
+                sigma = 0.020 if rng.random() < (0.25 if long else 0.35) else 0.065
                 cap = min(0.10, rng.uniform(45, 95) / max(dist, span), 0.08 * dist / max(span, 1.0)) * wide / care
                 bend = _clip(rng.gauss(0, sigma * own["bend"]) / care, -cap, cap)
                 if dist >= 250 and care == 1 and not loose:
-                    floor = min(0.010 * own["bend"], cap)
+                    floor = min((max(18 / dist, 0.012) if long else 0.010) * own["bend"], cap)
                     if abs(bend) < floor:
                         bend = math.copysign(floor, bend if bend != 0 else rng.choice((-1, 1)))
             else:
@@ -230,7 +231,12 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
                     d = t - a + rng.uniform(0.080, 0.120)
                 else:
                     blend = min(1.0, own["hit"] ** 0.5)
-                    overlap = rng.uniform(0.15, 0.36) if fixes == 1 else rng.uniform(0.24, 0.42)
+                    if fixes == 2:
+                        overlap = rng.uniform(0.05, 0.30)
+                    elif rng.random() < 0.45:
+                        overlap = rng.uniform(-0.10, 0.08)  # barely joined: the last approach shows its own peak
+                    else:
+                        overlap = rng.uniform(0.15, 0.36)
                     a = t - overlap * dur0 * blend
                     d = (0.085 + 0.024 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.76, 1.30)
                     if fixes == 1:
@@ -385,6 +391,12 @@ def _one_finger(a, b):
     return a["k"] == "back" or (x and y and FINGER.get(x, x) == FINGER.get(y, y))
 
 
+def _one_hand(a, b):
+    """Both keys on the same hand; the thumb on the space bar belongs to neither."""
+    i, j = (FINGER.get(e.get("ch", "").lower(), 8) for e in (a, b))
+    return i < 8 and j < 8 and (i < 4) == (j < 4)
+
+
 def _slips(events, rng):
     """Only change a neighbouring letter that will be erased, including delayed corrections."""
     rows = ("qwertyuiop", "asdfghjkl", "zxcvbnm")
@@ -457,8 +469,12 @@ def set_pace(events, text, wpm, rng, habits=None):
             prev_repeat = tap
             continue
         prev_repeat = None
-        floor = _clip(rng.lognormvariate(math.log(122), 0.22), 85, 190) if _one_finger(a, b) else (
-            rng.uniform(24, 52) if short else rng.uniform(48, 58))
+        if _one_finger(a, b):
+            floor = _clip(rng.lognormvariate(math.log(122), 0.22), 85, 190)
+        elif short:
+            floor = rng.uniform(55, 85) if _one_hand(a, b) else rng.uniform(24, 52)
+        else:
+            floor = rng.uniform(48, 58)
         if short and idx > 0 and a.get("ch") == " " and ch.isalpha():
             b["gap"] = max(floor, b["gap"], rng.uniform(150, 260))
             floor = b["gap"]
@@ -633,6 +649,7 @@ class Hand:
         self.seed = random.SystemRandom().randrange(1 << 30) if seed is None else seed
         self.rng = random.Random(self.seed)
         self.down, self.button, self.at, self.foreign = {}, False, None, None
+        self.moved = None  # now() when the pointer last moved
         self.bounds = None  # (left, top, right, bottom): a stray throw must not leave this screen
         self.us = user32.LoadKeyboardLayoutW("00000409", 0) if WINDOWS else None
         self.log = []  # what was played, for the take's report
@@ -699,7 +716,7 @@ class Hand:
         vx, vy, vw, vh = (user32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
         self._mouse(0x0001 | 0x8000 | 0x4000, int(((x - vx) * 65536 + 32768) / vw),
                     int(((y - vy) * 65536 + 32768) / vh))
-        self.at = (x, y)
+        self.at, self.moved = (x, y), self.now()
 
     def _key(self, vk, up=False):
         scan = user32.MapVirtualKeyW(vk, 0)
