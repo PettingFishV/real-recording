@@ -4,6 +4,7 @@ import copy
 import importlib.util
 import io
 import json
+import math
 import random
 import sys
 import tarfile
@@ -345,6 +346,34 @@ class CheckTest(unittest.TestCase):
                 ("moves calm", {"actions": [move(500, 2), move(640, 3), move(800, 2)]})):
             with self.subTest(want):
                 self.assertEqual(self.bad(**change), [want])
+
+    def test_speed_that_flips_between_frames(self):
+        def track(steps):
+            x, points = 0, [(0.0, 0, 0)]
+            for i, s in enumerate(steps):
+                x += s
+                points.append(((i + 1) / 60, x, 0))
+            return points
+
+        smooth = [round(120 * math.sin(math.pi * (i + 0.5) / 18) ** 2) for i in range(18)]
+        self.assertLess(qc.jitter(track([0, *smooth, 0, 0])), 0.05)
+        # Measured in a take: the hand seemed to speed up and slow down every other frame.
+        self.assertGreater(qc.jitter(track([66, 125, 79, 128, 153, 65, 94, 110, 39, 46])), qc.JITTER)
+        self.assertEqual(qc.jitter(track([0, 0])), 0.0)
+        self.assertEqual(self.bad(jitter=[(3.0, 0.05)]), [])
+        self.assertEqual(self.bad(jitter=[(3.0, 0.114)]), ["steady strokes"])
+        self.assertIn("steady strokes", qc.BUSY)
+        self.assertEqual(self.bad(jitter=[(3.0, 0.114)], actions=ACTIONS + [{**move(500, 1), "real": True}]), [])
+
+    def test_only_long_moves_are_judged_for_jitter(self):
+        stubs = {name: mock.MagicMock() for name in ("av", "cv2", "numpy") if not importlib.util.find_spec(name)}
+        with mock.patch.dict(sys.modules, stubs):
+            for name in ("finish", "track") if stubs else ():
+                sys.modules.pop(name, None)
+            import finish
+        points = [(i / 60, 100 * min(i, 8), 0) for i in range(30)] + [(i / 60, 800 + 40 * min(i - 30, 8), 0) for i in range(30, 60)]
+        facts = finish.pointer_facts(points, [], None, 0.0, 60)
+        self.assertEqual([t for t, _ in facts["jitter"]], [0.0])
 
     def test_planner_seldom_fails_the_motion_checks(self):
         rng, bad = random.Random(5), 0

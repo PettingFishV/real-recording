@@ -120,6 +120,8 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     scale *= pace  # never under half the preset: the recorder then drops frames, and an eye loses the pointer
     # Throw duration grows gently with distance so long throws stay crisp without spiking past human speeds.
     first = 0.220 * (dist / 300) ** 0.45 * _clip(rng.lognormvariate(0, 0.19 * min(1, own["spread"])), 0.78, 1.55) * own["throw"]
+    if not loose:  # Fitts: a far or small target takes a little longer
+        first *= _clip(0.80 + 0.06 * math.log2(dist / size + 1), 0.88, 1.15)
     small = _clip(1 - (size - 16) / 36, 0, 1)
     draw = rng.random()
     far = _clip((dist - 450) / 250, 0, 1)
@@ -354,7 +356,7 @@ def _about(rng, middle, sigma, lo, hi, wide):
 
 
 def pause_before_click(rng, scale=1.0, habits=PLAIN):
-    return _about(rng, 0.092, 0.58, 0.018, 0.35, habits["dwell_spread"]) * scale * habits["dwell"]
+    return _about(rng, 0.068, 0.58, 0.018, 0.22, habits["dwell_spread"]) * scale * habits["dwell"]
 
 
 def button_hold(rng, habits=PLAIN):
@@ -472,7 +474,12 @@ def set_pace(events, text, wpm, rng, habits=None):
         if _one_finger(a, b):
             floor = _clip(rng.lognormvariate(math.log(122), 0.22), 85, 190)
         elif short:
-            floor = rng.uniform(55, 85) if _one_hand(a, b) else rng.uniform(24, 52)
+            if not _one_hand(a, b):
+                floor = rng.uniform(24, 52)
+            elif idx > 0 and events[idx - 1].get("ch") == " ":
+                floor = rng.uniform(65, 95)  # a word's first pair: a redraw of the page would squeeze it on screen
+            else:
+                floor = rng.uniform(55, 85)
         else:
             floor = rng.uniform(48, 58)
         if short and idx > 0 and a.get("ch") == " " and ch.isalpha():
@@ -795,8 +802,8 @@ class Hand:
     def release(self):
         self._mouse(LEFT_UP)
 
-    def click(self, x, y, size=40, times=1, glide=True):
-        plan, real = self._move_plan(x, y, size)
+    def click(self, x, y, size=40, times=1, glide=True, slow=1.0):
+        plan, real = self._move_plan(x, y, size, slow)
         press_at = None
         if not real:
             move_dist = math.dist(plan[0][1:], (x, y))

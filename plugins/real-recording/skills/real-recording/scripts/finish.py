@@ -12,6 +12,7 @@ import av
 import cv2
 import numpy as np
 
+import qc
 import track
 
 SMALL = 480, 270
@@ -209,6 +210,8 @@ def pointer_facts(points, hidden, trail, start, fps):
         if live[b] - live[a] < 0.05:  # the events of one move are 8 ms apart
             moving.add(round(live[b] * fps))
     missing = {round(t * fps) for t in hidden} & moving
-    return {"repeats": [(round(m[0][0], 2), n) for m in track.moves(points) if (n := track.repeats(m))] if points else [],
+    found = track.moves(points) if points else []
+    return {"repeats": [(round(m[0][0], 2), n) for m in found if (n := track.repeats(m))],
+            "jitter": [(round(m[0][0], 2), round(qc.jitter(m), 3)) for m in found if math.dist(m[0][1:], m[-1][1:]) >= qc.LONG],
             "moving": len(moving), "unseen": len(missing), "hidden": len(hidden),
             "travel": round(sum(math.dist(a[1:], b[1:]) for a, b in zip(points, points[1:]))) if points else 0}

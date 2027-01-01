@@ -12,7 +12,22 @@ GAP = 60             # ms between two grabs of which the second shows something 
 RESTLESS = 0.25      # share of frames with something new from which a page counts as always moving
 POINTER = 150        # changed pixels of a 480x270 picture: more than a moved pointer
 LATE = 40            # ms an input event came after its plan
-BUSY = "no repeated frames", "even capture", "input on time"  # failures of a machine that did not keep up
+LONG = 650           # px from end to end from which the speed of a move is judged frame by frame
+JITTER = 0.08        # rms of the part of the speed that flips between frames, over its peak; planned moves stay near 0.05
+BUSY = "no repeated frames", "even capture", "input on time", "steady strokes"  # failures of a machine that did not keep up
+
+
+def jitter(move):
+    """How much the speed of [(seconds, x, y), ...], one point a frame, goes up and down from frame to frame:
+    the rms of what a 1-4-6-4-1 smoothing takes away, over the peak. A hand has inertia; uneven sampling has not."""
+    v = [((b[1] - a[1]) ** 2 + (b[2] - a[2]) ** 2) ** 0.5 for a, b in zip(move, move[1:])]
+    live = [i for i, s in enumerate(v) if s]
+    if not live:
+        return 0.0
+    v = v[live[0]:live[-1] + 1]
+    wide = [v[0], v[0], *v, v[-1], v[-1]]
+    off = [s - (wide[i] + 4 * wide[i + 1] + 6 * wide[i + 2] + 4 * wide[i + 3] + wide[i + 4]) / 16 for i, s in enumerate(v)]
+    return (sum(d * d for d in off) / len(off)) ** 0.5 / max(v)
 
 
 def moves_of(actions):
@@ -57,11 +72,15 @@ def judge(facts, actions, marks, expected_marks, windows=()):
         last = max((a["t"] + LEAD + a.get("ms", 0) / 1000 for a in actions), default=0)
     late = max((a.get("late", 0) for a in actions), default=0)
     names = [n for n, _ in marks]
+    # A recorded stroke is a person's as it is, jerks and all.
+    rough = [] if any(a.get("real") for a in actions) else [(t, j) for t, j in facts.get("jitter", []) if j > JITTER]
     return [
         ("no black picture", not facts["black"], "take", f"{facts['black']} black or empty frames"),
         ("no repeated frames", not repeats, "take", f"{repeats} repeated frames in fast strokes at " + ", ".join(f"{t} s" for t, _ in facts["repeats"])),
         ("even capture", facts["grab"]["lost"] <= GAP, "take", f"the capture stood still for {facts['grab']['lost']} ms while the picture changed"),
         ("input on time", late <= LATE, "take", f"input came {late} ms late: the machine was busy"),
+        ("steady strokes", not rough, "take", "the speed of long moves jumps from frame to frame at "
+         + ", ".join(f"{t} s ({j:.3f})" for t, j in rough)),
         ("pointer found", facts["moving"] > 0 and seen >= 0.8, "take", f"the pointer is visible in {seen:.0%} of the frames in which it moves"),
         ("length", LENGTH[0] <= facts["seconds"] <= LENGTH[1], "flow", f"the clip is {facts['seconds']} s long, not {LENGTH[0]}-{LENGTH[1]} s"),
         ("not frozen", frozen <= FROZEN, "flow", f"nothing but the pointer changes for {frozen:.1f} s from {since:.1f} s on: cut or shorten that wait"),

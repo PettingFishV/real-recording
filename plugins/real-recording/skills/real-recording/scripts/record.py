@@ -149,6 +149,8 @@ def bring_up(hwnd, x, y):
         raise RuntimeError("another window covers the one to record")
 
 
+UNHURRIED = 1.8, 3.0  # times the duration of a move that has no target to hit
+
 # What answers the pointer: a move stays over one of these, and a rest is taken beside them.
 HOSTS = ("button,a,[role=tab],[role=button],[role=option],input,textarea,select,[aria-label],.ant-select-selector,.ant-select-item,.viztype-selector-container")
 
@@ -178,7 +180,7 @@ class Ui:
         self.hand, self.page, self.area, self.out = hand, page, area, out
         self.ox, self.oy, self.dpr = area.left, area.top, 1.0
         self.t0, self.marks = time.perf_counter(), []
-        self._repositions = 0
+        self._repositions, self._shifted = 0, None
 
     def calibrate(self):
         """Find where the page's (0, 0) is on screen from one real mouse move."""
@@ -213,7 +215,7 @@ class Ui:
         toward: the target that comes next, if the hand may already edge towards it."""
         start = time.perf_counter()
         end = start + timeout
-        next_drift = start + self.hand.rng.uniform(0.28, 0.45)
+        next_drift = start + self.hand.rng.uniform(0.18, 0.34)
         anchor, asked = self.hand.at, False
         while not (got := condition()):
             now = time.perf_counter()
@@ -230,21 +232,43 @@ class Ui:
             if now >= next_drift:
                 if anchor is None and self.hand.at:
                     anchor = self.hand.at
-                if self.hand.at and self.page and self.hand.rng.random() < 0.55:
+                if self.hand.at and self.page and self.hand.rng.random() < 0.75:
                     if self.hand.strokes:
                         plan = self.hand.bounds and self.hand.strokes.fidget(self.hand.rng, *self.hand.at, self.hand.bounds)
                         real = True
                     else:
                         plan = self._drift_plan(4, 25, anchor=anchor)
                         real = False
-                    if plan and self.same_place(plan):
+                    if plan and not real and not self.same_place(plan):
+                        plan = self._reload_drift()
+                    if plan and (not real or self.same_place(plan)):
                         self.hand.follow(plan, **({"real": True} if real else {}))
                         next_drift = time.perf_counter() + self.hand.rng.uniform(0.42, 0.58)
                         continue
                 next_drift = time.perf_counter() + self.hand.rng.uniform(0.42, 0.58)
             self.hand.wait(0.05)
         self.hand.wait(*settle)
+        moved = getattr(self.hand, "moved", None)
+        if (not self.hand.strokes and self.page and self.hand.at and isinstance(moved, float)
+                and self.hand.now() - moved > 0.6):
+            plan = self._drift_plan(1, 4, anchor=self.hand.at, max_radius=2, style="small")
+            if plan and self.same_place(plan):
+                self.hand.follow(plan)
         return got
+
+    def _reload_drift(self):
+        """A shift of at most 4 px while the page is rebuilt: still on screen, and either the page
+        does not answer or every point of the way is bare, so nothing lights up."""
+        plan = self._drift_plan(1, 16, anchor=self.hand.at, max_radius=4)
+        if not plan or not all(self._in_screen(x, y) for _, x, y in plan):
+            return None
+        try:
+            if self.page.evaluate("document.readyState") == "loading":
+                return plan
+            bare = all(self.page.evaluate(BLANK_JS, [self._page_point(x, y), HOSTS]) == "blank" for _, x, y in plan)
+        except Exception:
+            return plan
+        return plan if bare else None
 
     def box(self, target):
         """Screen box (x, y, w, h) of a Playwright locator, or of (x, y) / (x, y, w, h): page CSS
@@ -259,10 +283,20 @@ class Ui:
         return self.ox + b[0] * self.dpr, self.oy + b[1] * self.dpr, b[2] * self.dpr, b[3] * self.dpr
 
     def _aim_box(self, bx, by, bw, bh, text=False):
-        g = self.hand.rng.gauss
-        fx, fy = (max(0.15, min(0.85, g(0.5, s))) for s in (0.16, 0.16))
+        rng = self.hand.rng
+        mx = my = 0.5
+        at = getattr(self.hand, "at", None)
+        if isinstance(at, (tuple, list)) and not (bx <= at[0] <= bx + bw and by <= at[1] <= by + bh):
+            # People stop a little short: on the side they came from.
+            dx, dy = bx + bw / 2 - at[0], by + bh / 2 - at[1]
+            far, short = math.hypot(dx, dy) or 1.0, rng.uniform(0.08, 0.14)
+            mx, my = 0.5 - short * dx / far, 0.5 - short * dy / far
+        sx, edge = (0.22, 0.14) if bw > 100 else (0.16, 0.15)
+        fx = max(edge, min(1 - edge, rng.gauss(mx, sx)))
+        fy = max(0.15, min(0.85, rng.gauss(my, 0.16)))
         if text and bw > 130:
-            fx = self.hand.rng.uniform(0.08, 0.32)
+            # On the words, now and then on the arrow at the right; seldom on the bare middle.
+            fx = rng.uniform(0.84, 0.94) if rng.random() < 0.25 else rng.uniform(0.06, 0.24)
         return bx + bw * fx, by + bh * fy, min(bw, bh) or 40
 
     def aim(self, target, text=False):
@@ -282,7 +316,7 @@ class Ui:
             bx, by, bw, bh = self.box(target)
         x, y, size = self._aim_box(bx, by, bw, bh, text=text)
         glide = not text and (hasattr(target, "bounding_box") or len(target) == 4)
-        at = self.hand.at
+        at, unhurried = self.hand.at, {}
         if (not text and isinstance(at, (tuple, list)) and len(at) == 2 and bw > 0 and bh > 0
                 and bx + 2 <= at[0] <= bx + bw - 2
                 and by + 2 <= at[1] <= by + bh - 2):
@@ -291,7 +325,8 @@ class Ui:
             if reaim and far > 12:
                 step = min(far, self.hand.rng.uniform(15, 35)) / far
                 x, y = x + (bx + bw / 2 - x) * step, y + (by + bh / 2 - y) * step
-        self.hand.click(x, y, size, times=times, glide=glide)
+                unhurried = {"slow": self.hand.rng.uniform(*UNHURRIED)}
+        self.hand.click(x, y, size, times=times, glide=glide, **unhurried)
         at = self.hand.at
         if (not self.hand.strokes and self.page
                 and isinstance(at, (tuple, list)) and len(at) == 2
@@ -355,15 +390,27 @@ class Ui:
 
     def _loose_plan(self, spot):
         hand = self.hand
-        return hi.plan_move(hand.rng, *hand.at, *spot, 40, hand.speed["mouse"], 1.0, True, hand.mouse_habits, hand.bounds)
+        slow = hand.speed["mouse"] * hand.rng.uniform(*UNHURRIED)  # going nowhere is no sprint
+        return hi.plan_move(hand.rng, *hand.at, *spot, 40, slow, 1.0, True, hand.mouse_habits, hand.bounds)
 
-    def _reposition(self, chance, toward=None):
-        """The plan of a reposition, this often and at most five times a take."""
-        if self.hand.strokes or self._repositions >= 5 or not self.hand.at or self.hand.rng.random() >= chance:
+    def _reposition(self, chance, toward=None, within=None):
+        """The plan of a reposition, this often and at most five times a take; half the time or more after
+        10 s without one. within: the longest it may take, in s."""
+        if self.hand.strokes or self._repositions >= 5 or not self.hand.at:
+            return None
+        now = self.hand.now()
+        if isinstance(now, float):
+            if self._shifted is None:
+                self._shifted = now
+            elif now - self._shifted > 10:
+                chance = max(chance, 0.5)
+        if self.hand.rng.random() >= chance:
             return None
         plan = self._reposition_plan(toward)
-        if plan:
-            self._repositions += 1
+        if not plan or within is not None and plan[-1][0] >= within:
+            return None
+        self._repositions += 1
+        self._shifted = now if isinstance(now, float) else None
         return plan
 
     def drag(self, start, end, keys=()):
@@ -511,7 +558,7 @@ class Ui:
         for i in range(10):
             lo_sq, hi_sq, radius, style = (1, 36, 6, None) if i % 2 == 0 else (2, 25, 6, None)
             if i >= 5:
-                lo_sq, hi_sq, radius, style = 1, 4, 3, "twitch" if i % 2 else "small"
+                lo_sq, hi_sq, radius, style = 2, 9, 4, "twitch" if i % 2 else "small"
             plan = self._drift_plan(lo_sq, hi_sq, anchor=anchor, max_radius=radius, style=style)
             if plan and plan[-1][0] > budget and style != "twitch":
                 plan = self._drift_plan(lo_sq, hi_sq, anchor=anchor, max_radius=radius, style="twitch")
@@ -528,12 +575,13 @@ class Ui:
         end = hand.now() + duration
         if not hand.strokes:
             moved = getattr(hand, "moved", None)
-            still = duration >= 0.35 and isinstance(moved, float) and hand.now() - moved > 0.9
+            still = duration >= 0.35 and isinstance(moved, float) and hand.now() - moved > 0.75
             chance = 0.95 if still else 0.85
-            if drift and reposition and duration >= 0.6 and self.page and (plan := self._reposition(0.25, toward)):
-                if plan[-1][0] < end - hand.now() - 0.2:
-                    hand.wait(hand.rng.uniform(0.08, max(0.08, 0.4 * (end - hand.now() - plan[-1][0]))))
-                    hand.follow(plan)
+            if (drift and reposition and duration >= 0.5 and self.page
+                    and (plan := self._reposition(0.35, toward, end - hand.now() - 0.2))):
+                lead = max(0.08, 0.4 * (end - hand.now() - plan[-1][0]))
+                hand.wait(hand.rng.uniform(0.08, min(lead, 0.25) if still else lead))
+                hand.follow(plan)
             elif drift and duration >= 0.30 and hand.at and self.page and hand.rng.random() < chance:
                 anchor = hand.at
                 two = duration >= 0.90 and hand.rng.random() < 0.65
@@ -552,6 +600,8 @@ class Ui:
                     if avail <= lead_lo:
                         break
                     hi_wait = min(avail, 0.38 * rem) if two and seg == 0 else avail
+                    if still and not seg:
+                        hi_wait = min(hi_wait, 0.25)  # do not add to the stillness before this pause
                     hand.wait(hand.rng.uniform(lead_lo, max(lead_lo, hi_wait)))
                     hand.follow(plan)
             return hand.wait(max(0, end - hand.now()))

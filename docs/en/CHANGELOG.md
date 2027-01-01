@@ -4,6 +4,8 @@
 
 - Planned pointer: move durations vary more, some corrections show their own speed peak, and a resting hand sometimes moves 12-90 px to bare page. A click waits for a tooltip over its target to go.
 - Planned typing: in short phrases, keys of one hand are at least 55 ms apart.
+- Planned pointer: a click lands a little short of the middle, on the side it came from; far and small targets take slightly longer; shifts to nowhere are two to three times slower and more frequent; the pause before a click is shorter; waits leave the pointer still less often.
+- A new check refuses a take in which the speed of a long move jumps from frame to frame, and plays it again slower.
 - The same seed now gives a different plan.
 - A click on the browser's own controls skips the tooltip check.
 - The lint step refuses a flow, or a page made for it, that draws on the picture: click rings, key displays, lists of keys or clicks, captions. `--owner-approved-overlay REASON` is the only way past it, and `verdict.json` keeps the reason.
