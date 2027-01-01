@@ -11,6 +11,8 @@
 - The steady-strokes check also refuses a single frame that jumps, in moves from 250 px.
 - Planned pointer: a short click takes at least 0.145 s after the speed scale; a second stroke starts before the first ends; the end of an overshoot varies in speed and length; small drifts are straighter and never loop back to their start.
 - Planned typing: two backspaces in a row are 85-130 ms apart.
+- Planned pointer: short clicks take longer the farther they go, each a different time; a resting hand shifts 1-3 px at uneven intervals, and never to a spot where the screen edge would cut the arrow off; a correction after an overshoot ends sooner.
+- Planned typing: a repeated key varies more, and in short phrases keys of two hands are at least 42 ms apart.
 - The pointer lies still less often: after typing, while a hovered page is read, and after a click in place.
 - The same seed now gives a different plan.
 - A click on the browser's own controls skips the tooltip check.

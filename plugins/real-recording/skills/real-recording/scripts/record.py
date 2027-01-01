@@ -227,7 +227,7 @@ class Ui:
                 if plan:
                     self.hand.follow(plan)
                     anchor = self.hand.at
-                    next_drift = time.perf_counter() + self.hand.rng.uniform(0.42, 0.58)
+                    next_drift = time.perf_counter() + self._drift_gap()
                     continue
             if now >= next_drift:
                 if anchor is None and self.hand.at:
@@ -243,18 +243,22 @@ class Ui:
                         plan = self._reload_drift()
                     if plan and (not real or self.same_place(plan)):
                         self.hand.follow(plan, **({"real": True} if real else {}))
-                        next_drift = time.perf_counter() + self.hand.rng.uniform(0.42, 0.58)
+                        next_drift = time.perf_counter() + self._drift_gap()
                         continue
-                next_drift = time.perf_counter() + self.hand.rng.uniform(0.42, 0.58)
+                next_drift = time.perf_counter() + self._drift_gap()
             self.hand.wait(0.05)
         self.hand.wait(*settle)
         moved = getattr(self.hand, "moved", None)
         if (not self.hand.strokes and self.page and self.hand.at and isinstance(moved, float)
                 and self.hand.now() - moved > 0.45):
-            plan = self._drift_plan(1, 4, anchor=self.hand.at, max_radius=2, style="small")
+            plan = self._drift_plan(1, 9, anchor=self.hand.at, max_radius=3, style="small")
             if plan and self.same_place(plan):
                 self.hand.follow(plan)
         return got
+
+    def _drift_gap(self):
+        """Seconds to the next small shift of a wait: uneven, so that it does not tick."""
+        return min(0.75, max(0.25, self.hand.rng.lognormvariate(math.log(0.48), 0.35)))
 
     def _reload_drift(self):
         """A shift of at most 4 px while the page is rebuilt: still on screen, and either the page
@@ -271,7 +275,7 @@ class Ui:
             return plan
         if bare:
             return plan
-        plan = self._drift_plan(1, 4, anchor=self.hand.at, max_radius=2, style="small")
+        plan = self._drift_plan(1, 9, anchor=self.hand.at, max_radius=3, style="small")
         return plan if plan and self.same_place(plan) else None
 
     def box(self, target):
@@ -337,7 +341,7 @@ class Ui:
         if (not self.hand.strokes and self.page
                 and isinstance(at, (tuple, list)) and len(at) == 2
                 and self.hand.rng.random() < (0.65 if stayed else 0.25)):  # in place: hover, click and read add up
-            plan = self._drift_plan(1, 4, anchor=at, max_radius=2, style="small")
+            plan = self._drift_plan(1, 9, anchor=at, max_radius=3, style="small")
             if plan and self.same_place(plan):
                 self.hand.follow(plan)
 
@@ -378,7 +382,8 @@ class Ui:
             far = rng.triangular(*distance)
             turn = aim + rng.gauss(0, 0.4) if aim is not None and i < 5 else rng.uniform(0, math.tau)
             px, py = round(x + far * math.cos(turn)), round(y + far * math.sin(turn))
-            if not self._in_screen(px, py):
+            # Room for the whole arrow: it hangs below and right of its tip.
+            if not (self._in_screen(px - 12, py - 12) and self._in_screen(px + 19, py + 31)):
                 continue
             try:
                 if self.page.evaluate(BLANK_JS, [self._page_point(px, py), HOSTS]) == "blank":
@@ -537,7 +542,7 @@ class Ui:
             if mode == "tremor":
                 path = sum(math.hypot(a, b) for a, b in steps)
                 straight = math.sqrt(d2) / path if path > 0 else 1.0
-                if not (0.50 <= straight <= 0.90):
+                if not (0.58 <= straight <= 0.90):
                     continue
             if d2 < 2.25 and sum(math.hypot(a, b) for a, b in steps) >= 3:
                 continue  # a little loop back to the start does not look like a hand

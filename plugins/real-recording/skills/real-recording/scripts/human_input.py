@@ -123,7 +123,9 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     if not loose:  # Fitts: a far or small target takes a little longer
         first *= _clip(0.80 + 0.06 * math.log2(dist / size + 1), 0.88, 1.15)
         if dist < SHORT_MOVE:
-            first = max(first, 0.145 / max(scale, 0.1))  # a short click is no teleport, whatever the speed scale
+            # A short click is no teleport, whatever the speed scale, and no two take the same time.
+            least = _clip(rng.lognormvariate(math.log(0.135 + 0.00055 * dist), 0.16), 0.125, 0.30)
+            first = max(first, (least + 0.016) / max(scale, 0.1))  # click() cuts about a frame of still tail
     small = _clip(1 - (size - 16) / 36, 0, 1)
     draw = rng.random()
     far = _clip((dist - 450) / 250, 0, 1)
@@ -232,11 +234,11 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
                         a = t - rng.uniform(0.20, 0.28) * dur0
                     else:
                         a = t - rng.uniform(0.16, 0.22) * dur0
-                    d = t - a + _clip(rng.lognormvariate(math.log(0.115), 0.35), 0.06, 0.22)
+                    d = t - a + _clip(rng.lognormvariate(math.log(0.115), 0.35), 0.06, 0.15)
                 else:
                     blend = min(1.0, own["hit"] ** 0.5)
                     if fixes == 2:
-                        overlap = rng.uniform(0.05, 0.30)
+                        overlap = rng.uniform(0.12, 0.30)
                     elif rng.random() < 0.45:
                         overlap = rng.uniform(0.04, 0.14)  # lightly joined: a second peak, no near stop before it
                     else:
@@ -466,9 +468,9 @@ def set_pace(events, text, wpm, rng, habits=None):
         if ch and ch == a.get("ch"):
             # Steady ballistic rhythm for repeated taps on the same key (e.g. 000).
             if prev_repeat is None:
-                tap = _clip(rng.lognormvariate(math.log(90 * (95 / max(wpm, 40)) ** 0.35), 0.11), 72, 110)
+                tap = _clip(rng.lognormvariate(math.log(90 * (95 / max(wpm, 40)) ** 0.35), 0.18), 70, 135)
             else:
-                tap = _clip(prev_repeat * rng.uniform(0.92, 1.08), 72, 110)
+                tap = _clip(prev_repeat * rng.uniform(0.84, 1.18), 70, 135)
             b["gap"] = tap
             floors.append(tap)
             prev_repeat = tap
@@ -478,7 +480,7 @@ def set_pace(events, text, wpm, rng, habits=None):
             floor = _clip(rng.lognormvariate(math.log(122), 0.22), 85, 190)
         elif short:
             if not _one_hand(a, b):
-                floor = rng.uniform(24, 52)
+                floor = rng.uniform(42, 68)
             elif idx > 0 and events[idx - 1].get("ch") == " ":
                 floor = rng.uniform(65, 95)  # a word's first pair: a redraw of the page would squeeze it on screen
             else:

@@ -32,7 +32,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "19927abe5901b218")
+        self.assertEqual(digest(motion(7)), "88c9bcfcbcb8a2b8")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -761,7 +761,7 @@ class PlanTest(unittest.TestCase):
                 self.assertTrue(0.12 - 1e-9 <= plan[-1][0] <= 0.36 + 1e-9)
                 self.assertTrue(all(0.05 - 1e-9 <= dt <= 0.12 + 1e-9 for dt in dts))
                 self.assertTrue(all(1.0 - 1e-9 <= s <= 2.0 + 1e-9 for s in steps))
-                self.assertTrue(0.50 <= straight <= 0.90)
+                self.assertTrue(0.58 <= straight <= 0.90)
             else:
                 n_smooth += 1
                 self.assertTrue(0.024 <= dts[0] <= 0.043)
@@ -774,7 +774,7 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(0.36 <= n_linear / 2000 <= 0.47)
 
     def test_post_click_relaxation_drift(self):
-        """Ui.click performs a 1-2 px post-click drift (~25%, 0.08-0.18 s) when same_place passes and skips when it fails."""
+        """Ui.click performs a 1-3 px post-click drift (~25%, 0.08-0.18 s) when same_place passes and skips when it fails."""
         hand = mock.Mock(rng=random.Random(41), at=(500, 400), strokes=None, bounds=(0, 0, 1920, 1080))
         page = mock.Mock()
         page.evaluate.return_value = True
@@ -789,7 +789,11 @@ class PlanTest(unittest.TestCase):
                 nets.append(math.hypot(plan[-1][1] - plan[0][1], plan[-1][2] - plan[0][2]))
         self.assertTrue(0.18 <= len(durs) / 400 <= 0.33)
         self.assertTrue(all(0.08 <= d <= 0.18 for d in durs))
-        self.assertTrue(all(1.0 - 1e-9 <= n <= 2.0 + 1e-9 for n in nets))
+        self.assertTrue(all(1.0 - 1e-9 <= n <= 3.0 + 1e-9 for n in nets))
+        self.assertGreater(max(nets), 2.5)
+        # Uneven gaps between the shifts of a wait.
+        gaps = [ui._drift_gap() for _ in range(2000)]
+        self.assertTrue(min(gaps) == 0.25 and max(gaps) == 0.75 and 0.45 < statistics.median(gaps) < 0.51)
         # When same_place fails, post-click drift is skipped.
         page.evaluate.return_value = False
         hand.follow.reset_mock()
@@ -942,7 +946,7 @@ class PlanTest(unittest.TestCase):
                         vc = math.hypot(pts[p_pk + 1][1] - pts[p_pk - 1][1], pts[p_pk + 1][2] - pts[p_pk - 1][2]) / max(dt_c, 1e-9)
                     if ang >= 0.75:
                         self.assertTrue(0.28 <= overlap <= 0.42)
-                        self.assertTrue(0.06 - 1e-9 <= (pts[-1][0] - dur0) / 0.78 <= 0.22 + 1e-9)
+                        self.assertTrue(0.06 - 1e-9 <= (pts[-1][0] - dur0) / 0.78 <= 0.15 + 1e-9)
                         _, x, y = pts[p_pk]
                         incoming = math.atan2(y - 300, x - 200)
                         outgoing = math.atan2(300 - y, 200 + d - x)
@@ -1341,8 +1345,28 @@ class PlanTest(unittest.TestCase):
         for d in (25, 89, 119):
             for scale in (1.0, 0.9, 0.7):  # the floor holds after the speed scale
                 times = [hi.plan_move(random.Random(s), 0, 0, d, 0, 40, scale)[-1][0] for s in range(200)]
-                self.assertGreaterEqual(min(times), 0.145 - 1e-9)
+                self.assertGreaterEqual(min(times), 0.141 - 1e-9)
         self.assertLess(min(hi.plan_move(random.Random(s), 0, 0, 40, 0, loose=True)[-1][0] for s in range(200)), 0.135)
+
+    def test_short_clicks_spread_with_distance(self):
+        medians = []
+        for d in (28, 70, 115):
+            times = sorted(hi.plan_move(random.Random(s), 0, 0, d, 0, 40, 0.9)[-1][0] for s in range(600))
+            self.assertTrue(0.141 - 1e-9 <= times[0] and times[-1] <= 0.316 + 1e-9, (d, times[0], times[-1]))
+            self.assertGreater(times[-31] - times[30], 0.05)  # not one frame count
+            medians.append(statistics.median(times))
+        self.assertTrue(medians[0] < medians[1] < medians[2], medians)
+
+    def test_blank_spots_leave_room_for_the_whole_arrow(self):
+        hand = mock.Mock(rng=random.Random(6), at=(564, 1040), strokes=None, bounds=(0, 0, 1920, 1080))
+        page = mock.Mock()
+        page.evaluate.return_value = "blank"
+        ui = record.Ui(hand, page, SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
+        for at in ((564, 1040), (1900, 20), (15, 600)):
+            hand.at = at
+            spots = [spot for spot in (ui._blank_spot((12, 90, 28)) for _ in range(500)) if spot]
+            self.assertGreater(len(spots), 300)
+            self.assertTrue(all(12 <= x <= 1900 and 12 <= y <= 1048 for x, y in spots), at)
 
     def test_two_backspaces_are_one_finger_pressing_twice(self):
         gaps = []
@@ -1375,6 +1399,15 @@ class PlanTest(unittest.TestCase):
                     overlaps.append((legs[0][1] - legs[1][0]) / legs[0][1])
         self.assertLessEqual(max(gaps), 110 + 1e-6)
         self.assertTrue(60 <= statistics.median(gaps) <= 100, statistics.median(gaps))
+        # A third stroke means two corrections, whose second leg joins at 0.12-0.30.
+        early = []
+        with mock.patch.object(hi, "_sample_legs", spy):
+            for s in range(2000):
+                hi.plan_move(random.Random(s), 0, 0, 900, 0, size=16)
+                legs = seen["legs"]
+                if len(legs) == 3 and legs[0][2] <= 900:
+                    early.append((legs[0][1] - legs[1][0]) / legs[0][1])
+        self.assertTrue(0.12 - 1e-9 <= min(early) < 0.14 and 0.28 < max(early) <= 0.30 + 1e-9, (min(early), max(early)))
         # Every second stroke starts before the first has ended.
         self.assertTrue(0.04 - 1e-9 <= min(overlaps) < 0.06, min(overlaps))
         self.assertTrue(0.25 <= over / fixed <= 0.40, over / fixed)
@@ -1436,7 +1469,7 @@ class PlanTest(unittest.TestCase):
         first = [hi.set_pace([dict(k="char", ch=c, gap=20, hold=60) for c in " ta"], " ta", 400, random.Random(s))[2]["gap"]
                  for s in range(200)]
         self.assertTrue(65 - 1e-9 <= min(first) < 70)  # the first pair of a word keeps further apart
-        self.assertLess(gaps("a", "k"), 40)  # two hands
+        self.assertTrue(42 - 1e-9 <= gaps("a", "k") < 45)  # two hands
 
     def test_wait_until_drifts_only_after_threshold_and_skips_errors(self):
         clock = [0.0]
@@ -1537,13 +1570,13 @@ class PlanTest(unittest.TestCase):
             return hi.set_pace(events, "ab", wpm, random.Random(8))[1]["gap"]
 
         self.assertTrue(85 <= gap("", "") <= 130)
-        self.assertTrue(72 <= gap("0", "0", wpm=90) <= 110)
+        self.assertTrue(70 <= gap("0", "0", wpm=90) <= 135)
         for ch in 'B~!@#$%^&*()_+{}|:"<>?':
             self.assertTrue(35 <= gap(" ", ch) - gap(" ", "b") <= 110)
 
     def test_typing_floors_and_repeated_run(self):
         text = "target $48,000"
-        all_mins = []
+        all_mins, spread = [], []
         for seed in range(1, 80):
             rng = random.Random(seed)
             events = [dict(k="char", ch=c, gap=rng.uniform(40, 220), hold=70) for c in text]
@@ -1551,12 +1584,14 @@ class PlanTest(unittest.TestCase):
             events[-1]["gap"] = 220.0
             paced = hi.set_pace(events, text, 90, random.Random(seed))
             gaps = [e["gap"] for e in paced[1:]]
-            self.assertGreaterEqual(min(gaps), 24)
+            self.assertGreaterEqual(min(gaps), 42 - 1e-9)
             all_mins.append(min(gaps))
             z1, z2 = paced[-2]["gap"], paced[-1]["gap"]
-            self.assertTrue(72 <= z1 <= 110 and 72 <= z2 <= 110)
-            self.assertLessEqual(abs(z2 - z1), 15)
-        self.assertLess(min(all_mins), 38)
+            self.assertTrue(70 <= z1 <= 135 and 70 <= z2 <= 135)
+            self.assertTrue(0.84 - 1e-9 <= z2 / z1 <= 1.18 + 1e-9 or z2 in (70, 135))
+            spread.append(abs(z2 - z1))
+        self.assertGreater(statistics.mean(s > 8 for s in spread), 0.25)  # not the same frame count twice
+        self.assertTrue(42 - 1e-9 <= min(all_mins) < 48, min(all_mins))
         # Longer text (>= 15 chars) keeps the 48 ms non-same-finger floor.
         long_text = "target $48,000 on board"
         for seed in range(1, 25):
@@ -1594,7 +1629,7 @@ class PlanTest(unittest.TestCase):
                 n_ge150 += any(g >= 150 for g in gaps)
             self.assertGreaterEqual(statistics.median(n_cvs), 0.30)
             self.assertGreaterEqual(statistics.mean(c >= 0.22 for c in n_cvs), 0.95)
-            self.assertGreaterEqual(n_lt60 / 40, 0.25)
+            self.assertGreaterEqual(n_lt60 / 40, 0.15)  # keys of two hands keep 42 ms or more apart
             self.assertGreaterEqual(n_ge150 / 40, 0.95)
 
     def test_presets_are_the_accepted_ones(self):
