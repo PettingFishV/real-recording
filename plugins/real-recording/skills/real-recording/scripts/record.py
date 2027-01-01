@@ -248,9 +248,8 @@ class Ui:
         glide = hasattr(target, "bounding_box") or len(target) == 4
         at = self.hand.at
         if (not text and isinstance(at, (tuple, list)) and len(at) == 2 and bw > 0 and bh > 0
-                and bx + 0.2 * bw <= at[0] <= bx + 0.8 * bw
-                and by + 0.2 * bh <= at[1] <= by + 0.8 * bh
-                and math.hypot(at[0] - x, at[1] - y) < 25):
+                and bx + 2 <= at[0] <= bx + bw - 2
+                and by + 2 <= at[1] <= by + bh - 2):
             x, y = at[0], at[1]
         self.hand.click(x, y, size, times=times, glide=glide)
 

@@ -696,22 +696,28 @@ class PlanTest(unittest.TestCase):
                     self.assertFalse(abs(ax) == abs(ay) > 0 and abs(bx) == abs(by) > 0 and ax * by == ay * bx)
 
     def test_click_in_place_conditions(self):
-        """Ui.click presses in place when already in inner 20-80% and <25 px from aim; otherwise moves."""
+        """Ui.click presses where the pointer rests when it is already inside the target box; otherwise it moves."""
         hand = mock.Mock(rng=random.Random(21), at=(711, 363))
         ui = record.Ui(hand, None, mock.Mock(left=0, top=0), None)
         icon = (697, 349, 28, 28)
 
-        # Inside 20-80% of 28x28 icon and <25 px from aim -> clicks in place.
+        # Pointer anywhere inside the icon -> clicks in place, whatever the aim would have been.
         for _ in range(100):
             ui.click(icon)
             self.assertEqual(hand.click.call_args.args[:2], (711, 363))
 
-        # Outside 20-80% inset (near left edge, 10.7%) -> moves to aimed point.
-        hand.at = (700, 363)
+        # 2 px in from the left edge still counts as inside.
+        hand.at = (699, 363)
+        for _ in range(20):
+            ui.click(icon)
+            self.assertEqual(hand.click.call_args.args[:2], (699, 363))
+
+        # Just outside the 2 px inset -> moves to the aimed point.
+        hand.at = (698, 363)
         moved = 0
         for _ in range(50):
             ui.click(icon)
-            moved += hand.click.call_args.args[:2] != (700, 363)
+            moved += hand.click.call_args.args[:2] != (698, 363)
         self.assertEqual(moved, 50)
 
         # text=True never clicks in place.
@@ -722,18 +728,12 @@ class PlanTest(unittest.TestCase):
             moved += hand.click.call_args.args[:2] != (711, 363)
         self.assertEqual(moved, 50)
 
-        # Wide button: inside 20-80% but >=25 px from aim -> moves to aimed point.
+        # Wide button: pointer inside -> presses in place.
         hand.at = (585, 320)  # 21.25% of (500, 300, 400, 40)
         wide = (500, 300, 400, 40)
-        in_place = moved = 0
-        for _ in range(200):
+        for _ in range(50):
             ui.click(wide)
-            if hand.click.call_args.args[:2] == (585, 320):
-                in_place += 1
-            else:
-                moved += 1
-        self.assertGreater(moved, 150)
-        self.assertLess(in_place, 50)
+            self.assertEqual(hand.click.call_args.args[:2], (585, 320))
 
         # hand.at is None -> aims normally.
         hand.at = None
