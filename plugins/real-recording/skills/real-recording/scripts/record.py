@@ -165,6 +165,17 @@ COVERED_JS = """p => [...document.querySelectorAll('[role=tooltip]')].some(t => 
     && p[0] >= r.left && p[0] <= r.right && p[1] >= r.top && p[1] <= r.bottom;
 }) ? 'covered' : ''"""
 
+# Resolves once no animation moves or sizes el or what it lies in, after ms at most: a dialog that zooms in
+# carries its buttons along. Endless ones and mere fades do not count.
+AT_REST_JS = """(el, ms) => {
+  const shifts = /^(transform|translate|scale|rotate|zoom|left|right|top|bottom|inset.*|width|height|(min|max)(Width|Height)|margin.*|padding.*)$/;
+  const moving = el.ownerDocument.getAnimations().filter(a => a.playState === 'running' && a.effect && a.effect.target
+    && a.effect.target.contains(el) && a.effect.getComputedTiming().endTime < Infinity
+    && a.effect.getKeyframes().some(k => Object.keys(k).some(p => shifts.test(p))));
+  return Promise.race([Promise.allSettled(moving.map(a => a.finished)), new Promise(done => setTimeout(done, ms))])
+    .then(() => moving.length);
+}"""
+
 # What else may change under the pointer.
 TELLING = ("label,[role=menuitem],[role=tooltip],[title],[data-tooltip],.ant-tooltip-open,.ant-tooltip-trigger,.ant-select,"
            "img,svg,canvas,video,iframe")
@@ -339,6 +350,14 @@ class Ui:
         plan = self._drift_plan(self.hand.rng.uniform(1, 2), self.hand.at)
         return plan if plan and self.same_place(plan) else None
 
+    def _let_rest(self, target):
+        """Wait until the page stops moving the target: a point aimed at before is beside it when the button goes down."""
+        if self.page and hasattr(target, "bounding_box"):
+            try:
+                target.evaluate(AT_REST_JS, 1500, timeout=1000)
+            except Exception:
+                pass  # box() names a target that is not there
+
     def box(self, target):
         """Screen box (x, y, w, h) of a Playwright locator, or of (x, y) / (x, y, w, h): page CSS
         pixels in Chrome, pixels from the window's top left elsewhere."""
@@ -376,12 +395,14 @@ class Ui:
     def move(self, target, loose=False):
         """loose: no exact target, as when the pointer only gets out of the way."""
         self._take_mouse()
+        self._let_rest(target)
         self.hand.move(*self.aim(target), loose=loose)
 
     def click(self, target, times=1, text=False, reaim=False, arrow=False):
         """text: a field with words, aimed at their start. arrow: a drop-down, whose arrow is hit now and then.
         reaim: a pointer already inside the target but well off its middle still makes a short move."""
         self._take_mouse()
+        self._let_rest(target)
         bx, by, bw, bh = self.box(target)
         if self._covered(bx + bw / 2, by + bh / 2):
             self._uncover(bx + bw / 2, by + bh / 2)
@@ -511,6 +532,8 @@ class Ui:
 
     def drag(self, start, end, keys=()):
         self._take_mouse()
+        self._let_rest(start)
+        self._let_rest(end)
         (x0, y0, size), (x1, y1, _) = self.aim(start), self.aim(end)
         self.hand.drag(x0, y0, x1, y1, size, keys)
 

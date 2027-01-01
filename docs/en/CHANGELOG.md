@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A move, click or drag to a locator first waits, 1.5 s at most, until the page has stopped moving it. A click on a button of a dialog that was still zooming in landed beside it and closed the dialog.
 - `--speed me`: a pause is drawn once and counted from the click's release or the page's answer, whichever is later. After one, `ui.read(lo, hi)` with `lo` under 0.45 s takes 0.12-1.4 s, mostly about 0.38 s; other pauses last as long as the flow says.
 - `--speed me`: while a page loads, the first small shift comes after 0.65 s or more and is rare; there is none while the page is being rebuilt or on the browser's own controls.
 - After the keys, the nudge right before a move comes four times in ten and is followed by 0.04-0.16 s of rest. `ui.back_to_mouse()` in a flow keeps its longer one.

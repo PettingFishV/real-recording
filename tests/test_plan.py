@@ -1226,6 +1226,54 @@ class PlanTest(unittest.TestCase):
         self.assertEqual([c[0] for c in hand.method_calls if c[0] in ("follow", "click")], ["click"])
         self.assertEqual(clock[0], 0.0)
 
+    def test_a_target_is_aimed_at_after_the_page_stops_moving_it(self):
+        seen = []
+        target = mock.Mock()
+        target.evaluate.side_effect = lambda *a, **kw: seen.append("rest")
+        target.bounding_box.side_effect = lambda: seen.append("box") or {"x": 600, "y": 300, "width": 80, "height": 30}
+        hand = mock.Mock(rng=random.Random(4), at=(100, 100), strokes=mock.Mock())
+        ui = record.Ui(hand, mock.Mock(), SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
+        for call in lambda: ui.click(target), lambda: ui.move(target), lambda: ui.drag(target, (5, 5)):
+            seen.clear()
+            call()
+            self.assertEqual(seen[:2], ["rest", "box"])
+        target.evaluate.side_effect = RuntimeError("the page is reloading")
+        ui.click(target)
+        self.assertEqual(seen[-1], "box")
+
+    def test_a_dialog_that_zooms_in_is_waited_for_in_a_browser(self):
+        try:
+            from playwright.sync_api import sync_playwright
+            pw = sync_playwright().start()
+        except ImportError:
+            self.skipTest("needs playwright")
+        self.addCleanup(pw.stop)
+        try:
+            browser = pw.chromium.launch()
+        except Exception:
+            self.skipTest("needs playwright's Chromium")
+        self.addCleanup(browser.close)
+        page = browser.new_page(viewport={"width": 1000, "height": 700})
+        page.set_content("""<style>
+            @keyframes zoom { from { transform: scale(.1) } } @keyframes spin { to { transform: rotate(1turn) } }
+            @keyframes fade { from { opacity: 0 } }
+            #dialog { position: absolute; left: 200px; top: 100px; width: 500px; height: 300px; transform-origin: 900px 0 }
+            #dialog.in { animation: zoom .4s } button { position: absolute; left: 400px; top: 250px; width: 60px; height: 30px }
+            </style><div id=dialog><button>Save</button></div>""")
+        save, ends = page.get_by_role("button", name="Save"), (600, 350, 60, 30)
+        ui = record.Ui(mock.Mock(rng=random.Random(4), at=(5, 5), strokes=mock.Mock()), page,
+                       SimpleNamespace(left=0, top=0, right=1000, bottom=700), None)
+        page.evaluate("dialog.className = 'in'")
+        self.assertNotEqual(ui.box(save), ends)  # on its way
+        ui.click(save)
+        x, y = ui.hand.click.call_args.args[:2]
+        self.assertTrue(600 <= x <= 660 and 350 <= y <= 380, (x, y))
+        self.assertEqual(ui.box(save), ends)
+        # What never ends or only fades is not waited for, and a long move only for so long.
+        for animation, least, most in ("spin 1s infinite", 0, 0), ("fade 5s", 0, 0), ("zoom 9s", 1, 1):
+            page.evaluate("a => { dialog.className = ''; dialog.style.animation = a }", animation)
+            self.assertTrue(least <= save.evaluate(record.AT_REST_JS, 100) <= most, animation)
+
     def test_reaim_moves_a_pointer_that_rests_off_middle(self):
         hand = mock.Mock(rng=random.Random(6), at=(610, 310), strokes=None)
         ui = record.Ui(hand, None, mock.Mock(left=0, top=0), None)
