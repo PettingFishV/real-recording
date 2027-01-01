@@ -691,7 +691,7 @@ class PlanTest(unittest.TestCase):
                 start_t, end_t, plan = drifts[-1]
                 self.assertGreaterEqual(start_t, 0.04 - 1e-9)
                 margins.append(clock[0] - end_t)
-                self.assertLessEqual(math.dist(plan[-1][1:], (20, 30)), 6.0 + 1e-9)
+                self.assertLessEqual(math.dist(plan[-1][1:], (20, 30)), 14.0 + 1e-9)
         hand.moved = None
         self.assertTrue(0.48 <= statistics.mean(after_still) <= 0.62, statistics.mean(after_still))
         self.assertTrue(0.78 <= statistics.mean(after_motion) <= 0.90)
@@ -713,7 +713,7 @@ class PlanTest(unittest.TestCase):
         self.assertLess(seg_counts.count(2) / 400, 0.2, seg_counts.count(2) / 400)
         self.assertGreaterEqual(min(long_tails), 0.06 - 1e-6)
 
-        # When first plan fails same_place, falls back to narrow (2, 25) plan.
+        # When the first plan fails same_place, another direction or a shorter one is found.
         drifts.clear()
         calls = [0]
 
@@ -730,7 +730,7 @@ class PlanTest(unittest.TestCase):
         self.assertGreater(len(drifts), 30)
         for _, _, plan in drifts:
             d = math.dist(plan[-1][1:], (20, 30))
-            self.assertTrue(math.sqrt(2) - 1e-9 <= d <= 5.0 + 1e-9)
+            self.assertTrue(1 - 1e-9 <= d <= 14 + 1e-9)
 
         # If both plans fail same_place, does not drift.
         hand.follow.reset_mock()
@@ -742,44 +742,47 @@ class PlanTest(unittest.TestCase):
             read(2.0, 2.0)
         hand.follow.assert_not_called()
 
-    def test_drift_plan_mixed_modes_and_straightness(self):
-        """Classify the sampled path by geometry, independently of the chosen style."""
+    def test_small_shifts_have_no_favourite_length(self):
         hand = mock.Mock(rng=random.Random(31), at=(500, 400), strokes=None)
-        ui = record.Ui(hand, mock.Mock(), SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
-        n_tremor = n_smooth = n_jump = n_linear = 0
-        for _ in range(2000):
-            plan = ui._drift_plan(1, 36, anchor=(500, 400), max_radius=6)
-            self.assertIsNotNone(plan)
-            dts = [plan[i][0] - plan[i - 1][0] for i in range(1, len(plan))]
-            steps = [math.hypot(plan[i][1] - plan[i - 1][1], plan[i][2] - plan[i - 1][2]) for i in range(1, len(plan))]
-            net = math.hypot(plan[-1][1] - 500, plan[-1][2] - 400)
-            straight = net / sum(steps)
-            n_linear += straight >= 0.80
-            self.assertFalse(net < 1.5 and sum(steps) >= 3 - 1e-9, plan)  # no loop back to the start
-            if len(steps) == 1:
-                n_jump += 1
-                self.assertTrue(1 <= net <= 2)
-                self.assertTrue(0.04 <= plan[-1][0] <= 0.14)
-            elif max(steps) <= 2 and straight <= 0.90 and plan[1][0] >= 0.05:
-                n_tremor += 1
-                self.assertTrue(2 <= len(steps) <= 4)
-                self.assertTrue(0.12 - 1e-9 <= plan[-1][0] <= 0.36 + 1e-9)
-                self.assertTrue(all(0.05 - 1e-9 <= dt <= 0.12 + 1e-9 for dt in dts))
-                self.assertTrue(all(1.0 - 1e-9 <= s <= 2.0 + 1e-9 for s in steps))
-                self.assertTrue(0.58 <= straight <= 0.90)
-            else:
-                n_smooth += 1
-                self.assertTrue(0.024 <= dts[0] <= 0.043)
-                self.assertTrue(all(0.045 <= dt <= 0.078 for dt in dts[1:]))
-                self.assertTrue(all(2.0 - 1e-9 <= s <= 3.0 + 1e-9 for s in steps))
-                self.assertTrue(3.0 - 1e-9 <= net <= 6.0 + 1e-9)
-        self.assertTrue(0.55 <= n_tremor / 2000 <= 0.65)
-        self.assertTrue(0.19 <= n_smooth / 2000 <= 0.29)
-        self.assertTrue(0.12 <= n_jump / 2000 <= 0.20)
-        self.assertTrue(0.36 <= n_linear / 2000 <= 0.47)
+        page = mock.Mock()
+        page.evaluate.return_value = True
+        ui = record.Ui(hand, page, SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
+        plans = [ui._pick_read_drift(0.45, hand.at) for _ in range(4000)]
+        nets = [math.dist(p[0][1:], p[-1][1:]) for p in plans]
+        seen = [math.dist((500, 400), map(round, p[-1][1:])) for p in plans]
+        self.assertTrue(1 - 1e-9 <= min(nets) and max(nets) <= 14 + 1e-9)
+        self.assertTrue(2.8 <= statistics.median(nets) <= 3.5, statistics.median(nets))
+        self.assertLess(statistics.mean(abs(n - math.sqrt(5)) < 1e-6 for n in seen), 0.15)
+        self.assertTrue(0.15 <= statistics.mean(n >= 5 for n in nets) <= 0.30)
+        for lo in range(1, 12):  # no empty band between small and large
+            self.assertTrue(any(lo <= n < lo + 1 for n in nets), lo)
+        times = [p[-1][0] for p in plans]
+        self.assertTrue(0.06 <= min(times) and max(times) <= 0.45)
+        short = [t for t, n in zip(times, nets) if n < 2]
+        long = [t for t, n in zip(times, nets) if n > 7]
+        self.assertGreater(statistics.median(long), 2 * statistics.median(short))
+        self.assertGreater(len({round(t, 3) for t in times}), 150)
+
+    def test_the_room_there_is_limits_a_small_shift(self):
+        hand = mock.Mock(rng=random.Random(32), at=(500, 400), strokes=None)
+        page = mock.Mock()
+        ui = record.Ui(hand, page, SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
+        longest = {}
+        for room in (2, 5, 12):
+            ui.same_place = lambda plan: all(math.dist((500, 400), p[1:]) <= room for p in plan)
+            plans = [ui._pick_read_drift(0.45, hand.at) for _ in range(600)]
+            self.assertTrue(all(plans))
+            longest[room] = max(math.dist((500, 400), p[-1][1:]) for p in plans)
+        self.assertTrue(longest[2] <= 2 < 4 < longest[5] <= 5 < 9 < longest[12], longest)
+        # Over the browser's own controls it stays short, and a short pause gets a quick one.
+        ui.same_place = lambda plan: True
+        ui.oy = 500
+        self.assertLessEqual(max(math.dist((500, 400), ui._pick_read_drift(0.45, hand.at)[-1][1:]) for _ in range(600)), 6)
+        quick = [ui._pick_read_drift(0.08, hand.at) for _ in range(300)]
+        self.assertTrue(all(p is None or p[-1][0] <= 0.08 + 1e-9 for p in quick))
 
     def test_post_click_relaxation_drift(self):
-        """Ui.click performs a 1-3 px post-click drift (~10%, 0.08-0.18 s) when same_place passes and skips when it fails."""
+        """Ui.click performs a small post-click drift (~10%) when same_place passes and skips when it fails."""
         hand = mock.Mock(rng=random.Random(41), at=(500, 400), strokes=None, bounds=(0, 0, 1920, 1080))
         page = mock.Mock()
         page.evaluate.return_value = True
@@ -793,8 +796,8 @@ class PlanTest(unittest.TestCase):
                 durs.append(plan[-1][0])
                 nets.append(math.hypot(plan[-1][1] - plan[0][1], plan[-1][2] - plan[0][2]))
         self.assertTrue(0.06 <= len(durs) / 400 <= 0.15)
-        self.assertTrue(all(0.08 <= d <= 0.18 for d in durs))
-        self.assertTrue(all(1.0 - 1e-9 <= n <= 3.0 + 1e-9 for n in nets))
+        self.assertTrue(all(0.06 <= d <= 0.45 for d in durs))
+        self.assertTrue(all(1.0 - 1e-9 <= n <= 14.0 + 1e-9 for n in nets))
         self.assertGreater(max(nets), 2.5)
         # Uneven gaps between the shifts of a wait.
         gaps = [ui._drift_gap() for _ in range(2000)]
@@ -813,32 +816,21 @@ class PlanTest(unittest.TestCase):
             ui.click((500, 400, 80, 32))
         self.assertTrue(0.19 <= hand.follow.call_count / 400 <= 0.31, hand.follow.call_count)
 
-    def test_drift_plan_no_reversals_or_diagonal_grid(self):
-        """Continuous-angle _drift_plan never makes 180-deg fold-backs or repeated 45-deg grid pairs."""
+    def test_drift_plan_goes_one_way_and_keeps_to_its_anchor(self):
         hand = mock.Mock(rng=random.Random(11), at=(500, 400), strokes=None)
         ui = record.Ui(hand, mock.Mock(), mock.Mock(left=0, top=0), None)
-        configs = (
-            dict(lo_sq=4, hi_sq=81, anchor=None, max_radius=6),
-            dict(lo_sq=2, hi_sq=25, anchor=None, max_radius=6),
-            dict(lo_sq=4, hi_sq=25, anchor=(500, 400), max_radius=6),
-        )
-        for kw in configs:
+        for far, anchor, radius in ((1.5, None, 14), (6, None, 14), (4, (497, 400), 6), (14, (500, 400), 14.8)):
             for _ in range(250):
-                plan = ui._drift_plan(**kw)
-                self.assertIsNotNone(plan)
-                d2 = (plan[-1][1] - 500) ** 2 + (plan[-1][2] - 400) ** 2
-                self.assertTrue(kw["lo_sq"] <= d2 <= kw["hi_sq"])
-                if kw["anchor"]:
-                    for _, px, py in plan:
-                        self.assertLessEqual(math.hypot(px - kw["anchor"][0], py - kw["anchor"][1]), kw["max_radius"] + 1e-9)
-                steps = [(plan[i][1] - plan[i - 1][1], plan[i][2] - plan[i - 1][2]) for i in range(1, len(plan))]
-                for sx, sy in steps:
-                    self.assertTrue(sx != 0 or sy != 0)
-                for (ax, ay), (bx, by) in zip(steps, steps[1:]):
-                    # No 180-deg reversal.
-                    self.assertFalse(ax * bx + ay * by < 0 and ax * by - ay * bx == 0)
-                    # No consecutive same/collinear 45-deg diagonal grid pair.
-                    self.assertFalse(abs(ax) == abs(ay) > 0 and abs(bx) == abs(by) > 0 and ax * by == ay * bx)
+                plan = ui._drift_plan(far, anchor, radius)
+                self.assertEqual(plan[0], (0.0, 500, 400))
+                self.assertAlmostEqual(math.dist((500, 400), plan[-1][1:]), far)
+                if anchor:
+                    self.assertLessEqual(math.dist(anchor, map(round, plan[-1][1:])), radius + 1e-9)
+                ux, uy = (plan[-1][1] - 500) / far, (plan[-1][2] - 400) / far
+                along = [(x - 500) * ux + (y - 400) * uy for _, x, y in plan]
+                self.assertTrue(all(b >= a - 1e-9 for a, b in zip(along, along[1:])))  # no way back
+        self.assertIsNone(ui._drift_plan(10, (520, 400), 6))
+        self.assertIsNone(ui._drift_plan(14, budget=0.05))
 
     def test_click_in_place_conditions(self):
         """Ui.click presses where the pointer rests when it is already inside the target box; otherwise it moves."""
@@ -1155,12 +1147,18 @@ class PlanTest(unittest.TestCase):
             "const panel = {}, button = {};\n"
             "const bare = () => ({ closest: s => s.includes('tabpanel') ? panel : null });\n"
             "const a = bare(), b = bare(), c = { closest: () => button };\n"
-            "global.document = { elementFromPoint: x => x < 500 ? a : (x < 900 ? b : c) };\n"
+            "a.cursor = b.cursor = 'auto';\n"
+            "const d = { ...bare(), cursor: 'text' }, e = { closest: s => s.includes('[title]') || s.includes('tabpanel') ? panel : null };\n"
+            "global.getComputedStyle = el => el;\n"
+            "global.document = { elementFromPoint: (x, y) => y > 50 ? (x < 500 ? a : y > 90 ? e : d)\n"
+            "  : x < 500 ? a : (x < 900 ? b : c) };\n"
             "const fn = " + captured[-1] + ";\n"
-            "console.log(JSON.stringify([fn([[499, 9], [501, 9]]), fn([[498, 9], [502, 9]]), fn([[899, 9], [901, 9]])]));\n"
+            "console.log(JSON.stringify([fn([[499, 9], [501, 9]]), fn([[495, 9], [504, 9]]), fn([[494, 9], [505, 9]]),"
+            " fn([[899, 9], [901, 9]]), fn([[497, 60], [502, 60]]), fn([[497, 99], [502, 99]])]));\n"
         )
         r = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
-        self.assertEqual(json.loads(r.stdout), [True, False, False])
+        # Within 10 px; not onto a button, another pointer shape or something with a tooltip.
+        self.assertEqual(json.loads(r.stdout), [True, True, False, False, False, False])
 
     def test_reposition_lands_on_bare_page_only(self):
         hand = mock.Mock(rng=random.Random(9), at=(600, 400), strokes=None, bounds=(0, 0, 1920, 1080),
@@ -1308,8 +1306,9 @@ class PlanTest(unittest.TestCase):
         page = mock.Mock()
         page.evaluate.return_value = True
         ui = record.Ui(hand, page, SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
+        ui._patience = lambda: 0.6  # the pointer has lain longer than that
         for _ in range(200):
-            clock[0], hand.at, hand.moved = 0.0, (20, 30), -1.0
+            clock[0], hand.at, hand.moved, ui._drift_free = 0.0, (20, 30), -1.0, None
             before = len(started)
             ui.read(1.2, 1.2, reposition=False)
             if len(started) > before:
@@ -1555,11 +1554,16 @@ class PlanTest(unittest.TestCase):
         waits, plans = [], []
         hand.wait = lambda lo, hi_v=None: waits.append((lo, hi_v))
         hand.follow = lambda plan, **kw: plans.append(plan)
-        for _ in range(100):
+        for _ in range(400):
             hand.on_keys = True
             hand.touch(lambda plan: True)
             self.assertFalse(hand.on_keys)
-        self.assertEqual(set(waits), {(0.15, 0.35)})
+        # About three in ten go without the nudge; after one, the hand lies still before it throws.
+        self.assertEqual(waits.count((0.15, 0.35)), 400)
+        self.assertTrue(0.63 <= len(plans) / 400 <= 0.77, len(plans))
+        after = [w[0] for w in waits if w != (0.15, 0.35)]
+        self.assertEqual(len(after), len(plans))
+        self.assertTrue(0.06 <= min(after) and max(after) <= 0.35 and 0.12 <= statistics.median(after) <= 0.16)
         self.assertTrue(all(3 <= math.dist((300, 300), p[-1][1:]) <= 10 and 0.12 <= p[-1][0] <= 0.25 for p in plans))
         # Where every nudge would change something, and without a check, the hand only pauses.
         plans.clear()
@@ -1606,8 +1610,12 @@ class PlanTest(unittest.TestCase):
         for _ in range(200):
             plan = ui._loose_plan((640, 420))
             self.assertEqual(plan[0], (0.0, 600, 400))
-            self.assertGreaterEqual(math.dist((600, 400), plan[1][1:]), 1.5)
-            self.assertAlmostEqual(plan[1][0], 1 / 120)
+            # The speed gathers over the first two frames, and the whole move is seen for 0.14 s or more.
+            steps = [math.dist(a[1:], b[1:]) for a, b in zip(plan[:5], plan[1:5])]
+            self.assertEqual(steps, sorted(steps))
+            self.assertGreaterEqual(math.dist((600, 400), plan[4][1:]), 1.5)
+            self.assertGreaterEqual(plan[4][0], 4 / 120 - 1e-9)
+            self.assertGreaterEqual(max(t for t, x, y in plan if math.dist((x, y), (640, 420)) > 1), 0.14 - 1e-9)
             self.assertEqual(plan[-1][1:], (640, 420))
             self.assertTrue(all(b[0] > a[0] for a, b in zip(plan, plan[1:])))
 
@@ -1688,15 +1696,15 @@ class PlanTest(unittest.TestCase):
             hand.follow.assert_not_called()
             page.evaluate.assert_not_called()
 
-            # Long wait (> 0.45 s): drifts 2-5 px and stays within 6 px of starting spot.
+            # Long wait (> 0.45 s): drifts 1-14 px and stays within 14 px of the starting spot.
             clock[0] = 0.0
             start_at = hand.at = (120, 60)
             self.assertTrue(ui.wait_until(lambda: clock[0] >= 3.0, timeout=10, settle=(0.1, 0.1)))
             self.assertGreaterEqual(hand.follow.call_count, 2)
             for call in hand.follow.call_args_list:
                 plan = call.args[0]
-                self.assertTrue(2 <= math.dist(plan[0][1:], plan[-1][1:]) <= 5)
-                self.assertLessEqual(math.dist(start_at, plan[-1][1:]), 6.01)
+                self.assertTrue(1 - 1e-9 <= math.dist(plan[0][1:], plan[-1][1:]) <= 14 + 1e-9)
+                self.assertLessEqual(math.dist(start_at, plan[-1][1:]), 15)
 
             # Evaluate errors during reload still allow small on-screen drifts without aborting the wait.
             hand.follow.reset_mock()
@@ -1780,8 +1788,8 @@ class PlanTest(unittest.TestCase):
             self.assertGreaterEqual(min(gaps), 42 - 1e-9)
             all_mins.append(min(gaps))
             z1, z2 = paced[-2]["gap"], paced[-1]["gap"]
-            self.assertTrue(70 <= z1 <= 135 and 70 <= z2 <= 135)
-            self.assertTrue(0.84 - 1e-9 <= z2 / z1 <= 1.18 + 1e-9 or z2 in (70, 135))
+            self.assertTrue(85 <= z1 <= 155 and 85 <= z2 <= 155)
+            self.assertTrue(0.84 - 1e-9 <= z2 / z1 <= 1.18 + 1e-9 or z2 in (85, 155))
             spread.append(abs(z2 - z1))
         self.assertGreater(statistics.mean(s > 8 for s in spread), 0.25)  # not the same frame count twice
         self.assertTrue(42 - 1e-9 <= min(all_mins) < 48, min(all_mins))

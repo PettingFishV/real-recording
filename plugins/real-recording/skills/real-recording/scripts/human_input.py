@@ -498,9 +498,9 @@ def set_pace(events, text, wpm, rng, habits=None):
         if ch and ch == a.get("ch"):
             # Steady ballistic rhythm for repeated taps on the same key (e.g. 000).
             if prev_repeat is None:
-                tap = _clip(rng.lognormvariate(math.log(90 * (95 / max(wpm, 40)) ** 0.35), 0.18), 70, 135)
+                tap = _clip(rng.lognormvariate(math.log(105 * (95 / max(wpm, 40)) ** 0.35), 0.18), 85, 155)
             else:
-                tap = _clip(prev_repeat * rng.uniform(0.84, 1.18), 70, 135)
+                tap = _clip(prev_repeat * rng.uniform(0.84, 1.18), 85, 155)
             b["gap"] = tap
             floors.append(tap)
             prev_repeat = tap
@@ -799,10 +799,10 @@ class Hand:
 
     def touch(self, allowed=None):
         """Back from the keys: the hand takes hold of the mouse, nudging it 3-10 px, before it moves off.
-        allowed(plan): whether the nudge may be made; without it the hand only pauses."""
+        Three times in ten it only pauses. allowed(plan): whether the nudge may be made; without it there is none."""
         self.on_keys = False
         self.wait(0.15, 0.35)
-        if not allowed or self.strokes or not self.at:
+        if not allowed or self.strokes or not self.at or self.rng.random() < 0.3:
             return
         x, y = self.at
         for _ in range(8):
@@ -811,7 +811,9 @@ class Hand:
             plan = [(span * i / n, x + far * math.cos(turn) * _ease(i / n), y + far * math.sin(turn) * _ease(i / n))
                     for i in range(n + 1)]
             if allowed(plan):
-                return self.follow(plan)
+                self.follow(plan)
+                # The hand closes on the mouse first; a throw right after the nudge would be one jerk.
+                return self.wait(_clip(self.rng.lognormvariate(math.log(0.14), 0.4), 0.06, 0.35))
 
     def move(self, x, y, size=40, slow=1.0, care=1.0, loose=False):
         if self.on_keys:

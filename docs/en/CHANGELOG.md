@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Planned pointer: small shifts of a resting hand are 1-14 px, mostly about 3, as long as the room on the element allows, and take 0.06-0.45 s; they are no longer a few single-pixel steps.
+- Planned pointer: after the nudge that follows typing or a shortcut the pointer lies 0.06-0.35 s before it moves off, and three times in ten there is no nudge; a reposition gathers speed over two frames and lasts at least 0.14 s.
+- Planned typing: the same key pressed twice in a row is 85-155 ms apart.
 - Planned pointer: overshoots mostly continue along the way instead of hooking sideways, and a hook takes the other side from the last overshoot; the pause before a click is a little longer and gliding presses are rarer.
 - Planned pointer: after typing or a shortcut the hand nudges the mouse before the next move; a reposition waits for the last small shift, starts without single-pixel sticking, and the first drift of a read no longer comes at a fixed time.
 - Planned typing: a correction always fixes something wrong; right text is no longer erased and typed again.

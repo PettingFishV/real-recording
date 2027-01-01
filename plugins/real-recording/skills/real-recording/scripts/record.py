@@ -150,6 +150,7 @@ def bring_up(hwnd, x, y):
 
 
 UNHURRIED = 1.8, 3.0  # times the duration of a move that has no target to hit
+DRIFT_MIDDLE, DRIFT_MOST = 3.0, 14.0  # px a resting hand shifts: median, longest
 
 # What answers the pointer: a move stays over one of these, and a rest is taken beside them.
 HOSTS = ("button,a,[role=tab],[role=button],[role=option],input,textarea,select,[aria-label],.ant-select-selector,.ant-select-item,.viztype-selector-container")
@@ -162,12 +163,15 @@ COVERED_JS = """p => [...document.querySelectorAll('[role=tooltip]')].some(t => 
     && p[0] >= r.left && p[0] <= r.right && p[1] >= r.top && p[1] <= r.bottom;
 }) ? 'covered' : ''"""
 
+# What else may change under the pointer.
+TELLING = ("label,[role=menuitem],[role=tooltip],[title],[data-tooltip],.ant-tooltip-open,.ant-tooltip-trigger,.ant-select,"
+           "img,svg,canvas,video,iframe")
+
 # Whether the page point p is bare: a container with no text of its own and nothing that answers the pointer.
 BLANK_JS = """([p, hosts]) => {
   const el = document.elementFromPoint(...p);
   if (!el || p[0] < 0 || p[1] < 0 || p[0] >= window.innerWidth || p[1] >= window.innerHeight) return '';
-  if (el.closest(hosts + ',label,[role=menuitem],[role=tooltip],[title],[data-tooltip],.ant-tooltip-open,'
-      + '.ant-tooltip-trigger,.ant-select,img,svg,canvas,video,iframe')) return '';
+  if (el.closest(hosts + ',""" + TELLING + """')) return '';
   if ([...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) return '';
   return ['', 'auto', 'default'].includes(getComputedStyle(el).cursor) ? 'blank' : '';
 }"""
@@ -270,10 +274,8 @@ class Ui:
                         plan = self.hand.bounds and self.hand.strokes.fidget(self.hand.rng, *self.hand.at, self.hand.bounds)
                         real = True
                     else:
-                        plan = self._drift_plan(4, 25, anchor=anchor)
+                        plan = self._pick_read_drift(0.45, anchor) or self._reload_drift()
                         real = False
-                    if cooled and plan and not real and not self.same_place(plan):
-                        plan = self._reload_drift()
                     if plan and (not real or self.same_place(plan)):
                         self.hand.follow(plan, **({"real": True} if real else {}))
                         self._drifted()
@@ -285,8 +287,7 @@ class Ui:
         moved = getattr(self.hand, "moved", None)
         if (not self.hand.strokes and self.page and self.hand.at and isinstance(moved, float)
                 and not self._on_keys() and self._cooled() and self.hand.now() - moved > self._patience()):
-            plan = self._drift_plan(1, 9, anchor=self.hand.at, max_radius=3, style="small")
-            if plan and self.same_place(plan):
+            if plan := self._pick_read_drift(0.45, self.hand.at):
                 self.hand.follow(plan)
                 self._drifted()
         return got
@@ -299,18 +300,19 @@ class Ui:
         """A shift of at most 4 px while the page is rebuilt: still on screen, and either the page
         does not answer or every point of the way is bare, so nothing lights up. Elsewhere, 1-2 px
         that stay over one element."""
-        plan = self._drift_plan(1, 16, anchor=self.hand.at, max_radius=4)
+        plan = self._drift_plan(self._drift_far(4), self.hand.at, 4)
         if not plan or not all(self._in_screen(x, y) for _, x, y in plan):
             return None
         try:
             if self.page.evaluate("document.readyState") == "loading":
                 return plan
-            bare = all(self.page.evaluate(BLANK_JS, [self._page_point(x, y), HOSTS]) == "blank" for _, x, y in plan)
+            bare = all(self.page.evaluate(BLANK_JS, [self._page_point(x, y), HOSTS]) == "blank"
+                       for x, y in dict.fromkeys((round(x), round(y)) for _, x, y in plan))
         except Exception:
             return plan
         if bare:
             return plan
-        plan = self._drift_plan(1, 9, anchor=self.hand.at, max_radius=3, style="small")
+        plan = self._drift_plan(self.hand.rng.uniform(1, 2), self.hand.at)
         return plan if plan and self.same_place(plan) else None
 
     def box(self, target):
@@ -379,8 +381,7 @@ class Ui:
                 and isinstance(at, (tuple, list)) and len(at) == 2
                 and not self._on_keys() and self._cooled()
                 and self.hand.rng.random() < (0.25 if stayed else 0.10)):  # in place: hover, click and read add up
-            plan = self._drift_plan(1, 9, anchor=at, max_radius=3, style="small")
-            if plan and self.same_place(plan):
+            if plan := self._pick_read_drift(0.45, at):
                 self.hand.follow(plan)
                 self._drifted()
 
@@ -443,10 +444,19 @@ class Ui:
         slow = hand.speed["mouse"] * hand.rng.uniform(*UNHURRIED)  # going nowhere is no sprint
         plan = hi.plan_move(hand.rng, *hand.at, *spot, 40, slow, 1.0, True, hand.mouse_habits, hand.bounds)
         # Under 1.5 px the start is a few single steps with rests between: the pointer seems to stick.
+        # Two frames of gathering speed take their place.
+        if not plan:
+            return plan
+        x0, y0 = plan[0][1:]
         for i, (t, x, y) in enumerate(plan):
-            if math.dist(plan[0][1:], (x, y)) >= 1.5:
-                lead = t - 1 / 120
-                return [(0.0, *plan[0][1:])] + [(t - lead, x, y) for t, x, y in plan[i:]]
+            if math.dist((x0, y0), (x, y)) >= 1.5:
+                lead = [(k / 120, x0 + (x - x0) * (k / 4) ** 2, y0 + (y - y0) * (k / 4) ** 2) for k in range(4)]
+                plan = lead + [(at - t + 4 / 120, px, py) for at, px, py in plan[i:]]
+                break
+        # What is seen of it ends within a pixel of the spot.
+        seen = next((t for t, x, y in reversed(plan) if math.dist((x, y), plan[-1][1:]) > 1), 0)
+        if 0 < seen < 0.14:
+            plan = [(t * 0.14 / seen, x, y) for t, x, y in plan]
         return plan
 
     def _reposition(self, chance, toward=None, within=None):
@@ -493,141 +503,57 @@ class Ui:
     def scroll(self, notches):
         self.hand.scroll(notches)
 
-    def _drift_plan(self, lo_sq=1, hi_sq=25, anchor=None, max_radius=6, style=None):
-        """Mix a brief twitch, a meandering tremor and a smooth shift."""
-        hand = self.hand
-        rng = hand.rng
-        x, y = hand.at
-        r2 = max_radius * max_radius
-        if style is None:
-            mode = "small" if hi_sq <= 4 else rng.choices(("tremor", "twitch", "smooth"), (60, 16, 24))[0]
-        else:
-            mode = style
-        eff_lo = max(lo_sq, 9) if mode == "smooth" and hi_sq >= 9 else lo_sq
-        eff_hi = min(hi_sq, 36) if mode == "smooth" and hi_sq >= 9 else hi_sq
-
-        def within(px, py):
-            return anchor is None or (px - anchor[0]) ** 2 + (py - anchor[1]) ** 2 <= r2
-
-        if mode == "twitch":
-            directions = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-            rng.shuffle(directions)
-            for sx, sy in directions:
-                length = rng.choice((1, 2)) if lo_sq <= 1 else 2
-                px, py = x + length * sx, y + length * sy
-                if not (lo_sq <= length ** 2 <= hi_sq and within(px, py)):
-                    continue
-                duration = rng.uniform(0.04, 0.14)
-                return [(0, x, y), (duration, px, py)]
-            return None
-
-        fallback = None
-        for attempt in range(64):
-            if mode == "tremor":
-                n = rng.choice((2, 2, 3, 3, 4))
-            elif mode == "small":
-                n = rng.choice((2, 3))
-            else:
-                n = rng.choice((2, 2, 3, 3))
-            theta = rng.uniform(0, math.tau)
-            cx, cy = x, y
-            pts = [(x, y)]
-            steps = []
-            for k in range(n):
-                picked = None
-                for sub in range(16):
-                    if k == 0:
-                        cand_theta = theta if sub == 0 else rng.uniform(0, math.tau)
-                    elif mode == "tremor":
-                        cand_theta = theta + rng.choice((-1, 1)) * rng.uniform(0.65, 2.15)
-                    elif mode == "small":
-                        cand_theta = theta + max(-1.8, min(1.8, rng.gauss(0, 0.9)))
-                    else:
-                        cand_theta = theta + max(-1.5, min(1.5, rng.gauss(0, 0.55)))
-                    if mode == "tremor":
-                        r = rng.uniform(1.0, 2.0)
-                    elif mode == "small":
-                        r = rng.uniform(1.0, 1.6)
-                    else:
-                        r = rng.uniform(2.0, 3.0) if (hi_sq >= 9 and attempt < 40) else rng.uniform(1.0, 2.4)
-                    sx, sy = round(r * math.cos(cand_theta)), round(r * math.sin(cand_theta))
-                    s2 = sx * sx + sy * sy
-                    if s2 == 0:
-                        continue
-                    if mode in ("tremor", "small") and s2 > 4:
-                        continue
-                    if mode == "smooth" and hi_sq >= 9 and attempt < 40 and not (4 <= s2 <= 9):
-                        continue
-                    if not within(cx + sx, cy + sy):
-                        continue
-                    if steps:
-                        psx, psy = steps[-1]
-                        dot = psx * sx + psy * sy
-                        if dot < 0 and psx * sy - psy * sx == 0:
-                            continue
-                        if mode == "tremor":
-                            if dot < -0.82 * math.hypot(psx, psy) * math.hypot(sx, sy):
-                                continue
-                        elif dot < -0.5 * math.hypot(psx, psy) * math.hypot(sx, sy):
-                            continue
-                        if abs(psx) == abs(psy) and abs(sx) == abs(sy) and psx * sy == psy * sx:
-                            continue
-                    picked = (cand_theta, sx, sy)
-                    break
-                if picked is None:
-                    break
-                theta, sx, sy = picked
-                cx, cy = cx + sx, cy + sy
-                pts.append((cx, cy))
-                steps.append((sx, sy))
-            if len(steps) != n:
-                continue
-            d2 = (cx - x) ** 2 + (cy - y) ** 2
-            if not (eff_lo <= d2 <= eff_hi) or not within(cx, cy):
-                continue
-            if mode == "tremor":
-                path = sum(math.hypot(a, b) for a, b in steps)
-                straight = math.sqrt(d2) / path if path > 0 else 1.0
-                if not (0.58 <= straight <= 0.90):
-                    continue
-            if d2 < 2.25 and sum(math.hypot(a, b) for a, b in steps) >= 3:
-                continue  # a little loop back to the start does not look like a hand
-            collinear = all(steps[0][0] * b[1] - steps[0][1] * b[0] == 0 for b in steps[1:])
-            if fallback is None:
-                fallback = pts
-            if not collinear or attempt >= 32:
-                chosen = pts
+    def _drift_plan(self, far, anchor=None, max_radius=DRIFT_MOST, budget=0.45):
+        """One small shift of `far` px in a random direction: slightly bent, longer the farther it goes, done
+        within budget s and max_radius of the anchor. None when it does not fit."""
+        rng, (x, y) = self.hand.rng, self.hand.at
+        span = min(0.45, max(0.06, 0.085 * far ** 0.6 * rng.lognormvariate(0, 0.25)))
+        if span > budget:
+            if span * 0.65 > budget:
+                return None
+            span = budget
+        for _ in range(16):
+            turn = rng.uniform(0, math.tau)
+            ex, ey = x + far * math.cos(turn), y + far * math.sin(turn)
+            end = round(ex), round(ey)
+            if (end[0] - x) ** 2 + (end[1] - y) ** 2 == 5 and rng.random() < 0.5:
+                continue  # in whole pixels many lengths end at (1, 2): take it less often
+            if anchor is None or math.dist(end, anchor) <= max_radius:
                 break
         else:
-            chosen = fallback
-        if not chosen:
             return None
-        t, plan = 0.0, [(0.0, chosen[0][0], chosen[0][1])]
-        n_steps = len(chosen) - 1
-        for px, py in chosen[1:]:
-            if mode == "tremor":
-                remaining = n_steps - len(plan)
-                t += rng.uniform(max(0.05, 0.12 - t - remaining * 0.12),
-                                 min(0.12, 0.36 - t - remaining * 0.05))
-            elif mode == "small":
-                t += rng.uniform(0.04, 0.085) if n_steps <= 2 else rng.uniform(0.03, 0.06)
-            else:
-                t += rng.uniform(0.024, 0.043) if len(plan) == 1 else rng.uniform(0.045, 0.078)
-            plan.append((t, px, py))
+        bow, skew = far * max(-0.25, min(0.25, rng.gauss(0, 0.1))), rng.uniform(0.8, 1.2)
+        n, plan = max(6, round(span * 120)), []
+        for i in range(n + 1):
+            u = i / n
+            along, side = far * hi._ease(u ** skew), bow * math.sin(math.pi * hi._ease(u))
+            plan.append((span * u, x + along * math.cos(turn) - side * math.sin(turn),
+                         y + along * math.sin(turn) + side * math.cos(turn)))
         return plan
 
+    def _drift_far(self, most):
+        """How far a resting hand shifts, px: mostly about 3, now and then much more."""
+        for _ in range(40):
+            if 1 <= (far := self.hand.rng.lognormvariate(math.log(DRIFT_MIDDLE), 0.65)) <= most:
+                return far
+        return self.hand.rng.uniform(1, most)
+
     def _pick_read_drift(self, budget, anchor):
-        """Several tries, then smaller ones: at the edge of a control most directions leave it."""
-        for i in range(16):
-            lo_sq, hi_sq, radius, style = (1, 36, 6, None) if i % 2 == 0 else (2, 25, 6, None)
-            if i >= 5:
-                lo_sq, hi_sq, radius, style = 2, 9, 4, "twitch" if i % 2 else "small"
-            if i >= 10:  # a narrow control: 1-2 px still fits
-                lo_sq, hi_sq, radius = 1, 4, 2
-            plan = self._drift_plan(lo_sq, hi_sq, anchor=anchor, max_radius=radius, style=style)
-            if plan and plan[-1][0] > budget and style != "twitch":
-                plan = self._drift_plan(lo_sq, hi_sq, anchor=anchor, max_radius=radius, style="twitch")
-            if plan and plan[-1][0] <= budget and self.same_place(plan):
+        """A small shift that shows nothing new. Each length is tried in several directions before a shorter
+        one, so that only the room there is limits it; 1-2 px is the last resort."""
+        at = self.hand.at
+        # The browser's own buttons cannot be asked what lies under the pointer.
+        most = 6.0 if at[0] < self.ox or at[1] < self.oy else DRIFT_MOST
+        for _ in range(4):
+            far = self._drift_far(most)
+            for _ in range(3):
+                plan = self._drift_plan(far, anchor, budget=budget)
+                if plan and self.same_place(plan):
+                    return plan
+            most = max(1.5, far * 0.7)
+        for _ in range(4):  # a narrow control
+            plan = self._drift_plan(self.hand.rng.uniform(1, 2), anchor, budget=budget)
+            if plan and self.same_place(plan):
                 return plan
         return None
 
@@ -714,10 +640,13 @@ class Ui:
                 "const live = el => el?.closest?.('" + HOSTS + "'); "
                 "const raw = s.map(p => document.elementFromPoint(...p)), e = raw.map(el => live(el) || el); "
                 "if (e.every(x => x === e[0])) return true; "
-                # Bare parts of one panel answer nothing, so a shift of 3 px across them shows nothing new.
+                # Bare parts of one panel answer nothing, so a short shift across them shows nothing new. Past
+                # 3 px no point may have a tooltip, a picture or another pointer shape.
                 "const panel = el => el?.closest?.('[role=dialog],[role=tabpanel],.ant-modal,section,aside,main,body'); "
-                "return raw.every(el => !live(el) && panel(el) && panel(el) === panel(raw[0])) "
-                "&& s.every(p => Math.hypot(p[0] - s[0][0], p[1] - s[0][1]) <= 3); }",
+                "if (!raw.every(el => !live(el) && panel(el) && panel(el) === panel(raw[0]))) return false; "
+                "const far = Math.max(...s.map(p => Math.hypot(p[0] - s[0][0], p[1] - s[0][1]))); "
+                "return far <= 3 || far <= 10 && raw.every(el => !el.closest('" + TELLING + "') "
+                "&& getComputedStyle(el).cursor === getComputedStyle(raw[0]).cursor); }",
                 spots))
         except Exception:
             x0, y0 = plan[0][1], plan[0][2]
