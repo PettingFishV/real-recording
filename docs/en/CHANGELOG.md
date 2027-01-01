@@ -8,7 +8,10 @@
 - A new check refuses a take in which the speed of a long move jumps from frame to frame, and plays it again slower.
 - Planned pointer: a short click takes at least 0.135 s (before the speed scale); a second stroke is shorter and no longer stops in the air; throws pass the target a little more often; a loose move no longer jumps to its end when its last drift ends early.
 - Planned pointer: a click on a field with text stays on the words (`ui.click(..., arrow=True)` for a drop-down also hits its arrow); shifts to bare page are up to seven a take, spread over it; long pauses lie still less often.
-- The steady-strokes check also refuses a single frame that jumps, in moves from 400 px.
+- The steady-strokes check also refuses a single frame that jumps, in moves from 250 px.
+- Planned pointer: a short click takes at least 0.145 s after the speed scale; a second stroke starts before the first ends; the end of an overshoot varies in speed and length; small drifts are straighter and never loop back to their start.
+- Planned typing: two backspaces in a row are 85-130 ms apart.
+- The pointer lies still less often: after typing, while a hovered page is read, and after a click in place.
 - The same seed now gives a different plan.
 - A click on the browser's own controls skips the tooltip check.
 - The lint step refuses a flow, or a page made for it, that draws on the picture: click rings, key displays, lists of keys or clicks, captions. `--owner-approved-overlay REASON` is the only way past it, and `verdict.json` keeps the reason.

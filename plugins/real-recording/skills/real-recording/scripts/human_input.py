@@ -123,7 +123,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     if not loose:  # Fitts: a far or small target takes a little longer
         first *= _clip(0.80 + 0.06 * math.log2(dist / size + 1), 0.88, 1.15)
         if dist < SHORT_MOVE:
-            first = max(first, 0.135)  # a short click is no teleport
+            first = max(first, 0.145 / max(scale, 0.1))  # a short click is no teleport, whatever the speed scale
     small = _clip(1 - (size - 16) / 36, 0, 1)
     draw = rng.random()
     far = _clip((dist - 450) / 250, 0, 1)
@@ -232,13 +232,13 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
                         a = t - rng.uniform(0.20, 0.28) * dur0
                     else:
                         a = t - rng.uniform(0.16, 0.22) * dur0
-                    d = t - a + rng.uniform(0.080, 0.120)
+                    d = t - a + _clip(rng.lognormvariate(math.log(0.115), 0.35), 0.06, 0.22)
                 else:
                     blend = min(1.0, own["hit"] ** 0.5)
                     if fixes == 2:
                         overlap = rng.uniform(0.05, 0.30)
                     elif rng.random() < 0.45:
-                        overlap = rng.uniform(-0.03, 0.10)  # barely joined: the last approach shows its own peak
+                        overlap = rng.uniform(0.04, 0.14)  # lightly joined: a second peak, no near stop before it
                     else:
                         overlap = rng.uniform(0.15, 0.36)
                     a = t - overlap * dur0 * blend
@@ -257,7 +257,8 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
                 skew = rng.uniform(0.68, 1.0)
         legs.append([a * scale, b * scale, bx - ax, by - ay, bend, skew, rng.uniform(0.75, 1.35)])
         if i == 1 and overshot:
-            speed = min(rng.uniform(355, 470), 58 * span) / scale
+            # The hook turns as fast as the throw was: no two moves end at the same pace.
+            speed = min(rng.uniform(0.05, 0.20) * 1.9 * dist / dur0, 58 * span) / scale
             rate = math.copysign(speed / dist, dx * (by - ay) - dy * (bx - ax))
             legs[-1].extend((t * scale, -dy * rate, dx * rate))
         ax, ay, t, prev_d = bx, by, b, b - a
@@ -458,7 +459,7 @@ def set_pace(events, text, wpm, rng, habits=None):
     for idx, (a, b) in enumerate(zip(events, events[1:])):
         ch = b.get("ch", "")
         if a["k"] == b["k"] == "back":
-            b["gap"] = rng.uniform(45, 65)
+            b["gap"] = rng.uniform(85, 130)  # one finger pressing twice, not key repeat
             floors.append(b["gap"])
             prev_repeat = None
             continue

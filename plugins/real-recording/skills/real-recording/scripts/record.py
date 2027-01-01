@@ -232,7 +232,7 @@ class Ui:
             if now >= next_drift:
                 if anchor is None and self.hand.at:
                     anchor = self.hand.at
-                if self.hand.at and self.page and self.hand.rng.random() < 0.75:
+                if self.hand.at and self.page and self.hand.rng.random() < 0.90:
                     if self.hand.strokes:
                         plan = self.hand.bounds and self.hand.strokes.fidget(self.hand.rng, *self.hand.at, self.hand.bounds)
                         real = True
@@ -250,7 +250,7 @@ class Ui:
         self.hand.wait(*settle)
         moved = getattr(self.hand, "moved", None)
         if (not self.hand.strokes and self.page and self.hand.at and isinstance(moved, float)
-                and self.hand.now() - moved > 0.6):
+                and self.hand.now() - moved > 0.45):
             plan = self._drift_plan(1, 4, anchor=self.hand.at, max_radius=2, style="small")
             if plan and self.same_place(plan):
                 self.hand.follow(plan)
@@ -258,7 +258,8 @@ class Ui:
 
     def _reload_drift(self):
         """A shift of at most 4 px while the page is rebuilt: still on screen, and either the page
-        does not answer or every point of the way is bare, so nothing lights up."""
+        does not answer or every point of the way is bare, so nothing lights up. Elsewhere, 1-2 px
+        that stay over one element."""
         plan = self._drift_plan(1, 16, anchor=self.hand.at, max_radius=4)
         if not plan or not all(self._in_screen(x, y) for _, x, y in plan):
             return None
@@ -268,7 +269,10 @@ class Ui:
             bare = all(self.page.evaluate(BLANK_JS, [self._page_point(x, y), HOSTS]) == "blank" for _, x, y in plan)
         except Exception:
             return plan
-        return plan if bare else None
+        if bare:
+            return plan
+        plan = self._drift_plan(1, 4, anchor=self.hand.at, max_radius=2, style="small")
+        return plan if plan and self.same_place(plan) else None
 
     def box(self, target):
         """Screen box (x, y, w, h) of a Playwright locator, or of (x, y) / (x, y, w, h): page CSS
@@ -327,11 +331,12 @@ class Ui:
                 step = min(far, self.hand.rng.uniform(15, 35)) / far
                 x, y = x + (bx + bw / 2 - x) * step, y + (by + bh / 2 - y) * step
                 unhurried = {"slow": self.hand.rng.uniform(*UNHURRIED)}
+        stayed = (x, y) == at
         self.hand.click(x, y, size, times=times, glide=glide, **unhurried)
         at = self.hand.at
         if (not self.hand.strokes and self.page
                 and isinstance(at, (tuple, list)) and len(at) == 2
-                and self.hand.rng.random() < 0.25):
+                and self.hand.rng.random() < (0.65 if stayed else 0.25)):  # in place: hover, click and read add up
             plan = self._drift_plan(1, 4, anchor=at, max_radius=2, style="small")
             if plan and self.same_place(plan):
                 self.hand.follow(plan)
@@ -462,8 +467,6 @@ class Ui:
                 if not (lo_sq <= length ** 2 <= hi_sq and within(px, py)):
                     continue
                 duration = rng.uniform(0.04, 0.14)
-                if length == 2 and lo_sq <= 1 and rng.random() < 0.7 and within(x + sx, y + sy):
-                    return [(0, x, y), (duration * 0.45, px, py), (duration, x + sx, y + sy)]
                 return [(0, x, y), (duration, px, py)]
             return None
 
@@ -534,8 +537,10 @@ class Ui:
             if mode == "tremor":
                 path = sum(math.hypot(a, b) for a, b in steps)
                 straight = math.sqrt(d2) / path if path > 0 else 1.0
-                if not (0.30 <= straight <= 0.70):
+                if not (0.50 <= straight <= 0.90):
                     continue
+            if d2 < 2.25 and sum(math.hypot(a, b) for a, b in steps) >= 3:
+                continue  # a little loop back to the start does not look like a hand
             collinear = all(steps[0][0] * b[1] - steps[0][1] * b[0] == 0 for b in steps[1:])
             if fallback is None:
                 fallback = pts
@@ -584,9 +589,10 @@ class Ui:
         end = hand.now() + duration
         if not hand.strokes:
             moved = getattr(hand, "moved", None)
-            still = duration >= 0.35 and isinstance(moved, float) and hand.now() - moved > 0.60
-            # A pause that would leave the pointer lying for 0.8 s gets its drift too.
-            chance = 1.0 if still or isinstance(moved, float) and end - moved > 0.8 else 0.85
+            still = duration >= 0.35 and isinstance(moved, float) and hand.now() - moved > 0.45
+            # A pause that would leave the pointer lying for 0.8 s gets its drift too, and so does a
+            # hover: the click in place that follows it adds to the stillness.
+            chance = 1.0 if still or not reposition or isinstance(moved, float) and end - moved > 0.8 else 0.85
             if (drift and reposition and duration >= 0.5 and self.page
                     and (plan := self._reposition(0.35, toward, end - hand.now() - 0.2))):
                 lead = max(0.08, 0.4 * (end - hand.now() - plan[-1][0]))
@@ -611,7 +617,7 @@ class Ui:
                         break
                     hi_wait = min(avail, 0.38 * rem) if two and seg == 0 else avail
                     if not seg and isinstance(moved, float):  # do not add to the stillness before this pause
-                        hi_wait = min(hi_wait, 0.20 if still else max(lead_lo, 0.65 - (hand.now() - moved)))
+                        hi_wait = min(hi_wait, 0.15 if still else max(lead_lo, 0.65 - (hand.now() - moved)))
                     hand.wait(hand.rng.uniform(lead_lo, max(lead_lo, hi_wait)))
                     hand.follow(plan)
             if drift and isinstance(moved, float) and hand.at and self.page and end - hand.now() > 0.7:

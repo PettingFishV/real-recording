@@ -32,7 +32,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "53bf95e666806d4f")
+        self.assertEqual(digest(motion(7)), "19927abe5901b218")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -98,7 +98,7 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(0.28 <= statistics.median(all_tpk) <= 0.45)
         self.assertTrue(1.7 <= statistics.median(all_ratio) <= 3.5)
         self.assertLessEqual(statistics.mean(all_z3), 0.01)  # two strokes barely joined, now and then
-        # Fast flow scale (0.78) at 1100 px stays within 275-325 ms throw, <=7000 px/s median, <=135 px p95 step.
+        # Fast flow scale (0.78) at 1100 px stays within 310-350 ms throw, <=7000 px/s median, <=135 px p95 step.
         rng = random.Random(42)
         throws, vmaxs, max_steps = [], [], []
         for _ in range(250):
@@ -117,7 +117,7 @@ class PlanTest(unittest.TestCase):
             steps = [math.hypot(s60[i][0] - s60[i - 1][0], s60[i][1] - s60[i - 1][1]) for i in range(1, len(s60))]
             vmaxs.append(max(steps) * 60)
             max_steps.append(max(steps))
-        self.assertTrue(275 <= statistics.median(throws) <= 325)
+        self.assertTrue(310 <= statistics.median(throws) <= 350)
         self.assertLessEqual(statistics.median(vmaxs), 7000)
         self.assertLessEqual(sorted(max_steps)[int(0.95 * len(max_steps))], 145)
         self.assertLessEqual(sorted(max_steps)[int(0.99 * len(max_steps))], 10000 / 60)
@@ -180,7 +180,7 @@ class PlanTest(unittest.TestCase):
             self.assertLessEqual(statistics.mean(bimodal), 0.01 if size >= 36 else 0.02)
             self.assertEqual(sum(corr2), 0)
             # The last approach shows its own speed peak in part of the corrected moves.
-            self.assertTrue(0.15 <= statistics.mean(non_ov_corr) <= 0.40)
+            self.assertTrue(0.04 <= statistics.mean(non_ov_corr) <= 0.20)
             if size >= 36:
                 self.assertEqual(max(leg_counts), 2)
             else:
@@ -741,7 +741,7 @@ class PlanTest(unittest.TestCase):
         """Classify the sampled path by geometry, independently of the chosen style."""
         hand = mock.Mock(rng=random.Random(31), at=(500, 400), strokes=None)
         ui = record.Ui(hand, mock.Mock(), SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
-        n_tremor = n_smooth = n_jump = n_return = n_linear = 0
+        n_tremor = n_smooth = n_jump = n_linear = 0
         for _ in range(2000):
             plan = ui._drift_plan(1, 36, anchor=(500, 400), max_radius=6)
             self.assertIsNotNone(plan)
@@ -750,18 +750,18 @@ class PlanTest(unittest.TestCase):
             net = math.hypot(plan[-1][1] - 500, plan[-1][2] - 400)
             straight = net / sum(steps)
             n_linear += straight >= 0.80
-            if len(steps) == 1 or steps == [2, 1] and net == 1:
-                n_jump += len(steps) == 1
-                n_return += len(steps) == 2
+            self.assertFalse(net < 1.5 and sum(steps) >= 3 - 1e-9, plan)  # no loop back to the start
+            if len(steps) == 1:
+                n_jump += 1
                 self.assertTrue(1 <= net <= 2)
                 self.assertTrue(0.04 <= plan[-1][0] <= 0.14)
-            elif max(steps) <= 2 and straight <= 0.70:
+            elif max(steps) <= 2 and straight <= 0.90 and plan[1][0] >= 0.05:
                 n_tremor += 1
                 self.assertTrue(2 <= len(steps) <= 4)
                 self.assertTrue(0.12 - 1e-9 <= plan[-1][0] <= 0.36 + 1e-9)
                 self.assertTrue(all(0.05 - 1e-9 <= dt <= 0.12 + 1e-9 for dt in dts))
                 self.assertTrue(all(1.0 - 1e-9 <= s <= 2.0 + 1e-9 for s in steps))
-                self.assertTrue(0.30 <= straight <= 0.70)
+                self.assertTrue(0.50 <= straight <= 0.90)
             else:
                 n_smooth += 1
                 self.assertTrue(0.024 <= dts[0] <= 0.043)
@@ -770,9 +770,8 @@ class PlanTest(unittest.TestCase):
                 self.assertTrue(3.0 - 1e-9 <= net <= 6.0 + 1e-9)
         self.assertTrue(0.55 <= n_tremor / 2000 <= 0.65)
         self.assertTrue(0.19 <= n_smooth / 2000 <= 0.29)
-        self.assertTrue(0.12 <= (n_jump + n_return) / 2000 <= 0.20)
-        self.assertGreater(min(n_jump, n_return), 30)
-        self.assertTrue(0.25 <= n_linear / 2000 <= 0.35)
+        self.assertTrue(0.12 <= n_jump / 2000 <= 0.20)
+        self.assertTrue(0.36 <= n_linear / 2000 <= 0.47)
 
     def test_post_click_relaxation_drift(self):
         """Ui.click performs a 1-2 px post-click drift (~25%, 0.08-0.18 s) when same_place passes and skips when it fails."""
@@ -797,6 +796,13 @@ class PlanTest(unittest.TestCase):
         for _ in range(100):
             ui.click((500, 400, 80, 32))
         hand.follow.assert_not_called()
+        # A press where the pointer already rests reads as stillness, so it drifts more often.
+        page.evaluate.return_value = True
+        hand.follow.reset_mock()
+        hand.at = (540, 416)
+        for _ in range(400):
+            ui.click((500, 400, 80, 32))
+        self.assertTrue(0.57 <= hand.follow.call_count / 400 <= 0.73, hand.follow.call_count)
 
     def test_drift_plan_no_reversals_or_diagonal_grid(self):
         """Continuous-angle _drift_plan never makes 180-deg fold-backs or repeated 45-deg grid pairs."""
@@ -936,13 +942,13 @@ class PlanTest(unittest.TestCase):
                         vc = math.hypot(pts[p_pk + 1][1] - pts[p_pk - 1][1], pts[p_pk + 1][2] - pts[p_pk - 1][2]) / max(dt_c, 1e-9)
                     if ang >= 0.75:
                         self.assertTrue(0.28 <= overlap <= 0.42)
-                        self.assertTrue(0.080 <= (pts[-1][0] - dur0) / 0.78 <= 0.120)
+                        self.assertTrue(0.06 - 1e-9 <= (pts[-1][0] - dur0) / 0.78 <= 0.22 + 1e-9)
                         _, x, y = pts[p_pk]
                         incoming = math.atan2(y - 300, x - 200)
                         outgoing = math.atan2(300 - y, 200 + d - x)
                         angle = abs(math.degrees(math.remainder(outgoing - incoming, math.tau)))
                         self.assertTrue(85 <= angle <= 145, (s, angle))
-                        self.assertGreaterEqual(vc, 250, s)
+                        self.assertGreaterEqual(vc, 80, s)  # the turn is as quick as its own throw
                         hook_v.append(vc)
                     elif miss <= 14.5:
                         micro_v.append(vc)
@@ -954,7 +960,7 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(0.22 <= len(micro_v) / total <= 0.38)
         self.assertTrue(0.015 <= len(sharp_v) / total <= 0.09)
         for speeds in (hook_v, micro_v, sharp_v):
-            self.assertTrue(300 <= statistics.median(speeds) <= 600)
+            self.assertTrue(300 <= statistics.median(speeds) <= 650)
 
         # Short moves (< 120 px) sample skew in [0.76, 0.94] so peaks are not stuck at 0.50.
         skews = []
@@ -1333,8 +1339,18 @@ class PlanTest(unittest.TestCase):
 
     def test_a_short_click_is_no_teleport(self):
         for d in (25, 89, 119):
-            self.assertGreaterEqual(min(hi.plan_move(random.Random(s), 0, 0, d, 0)[-1][0] for s in range(200)), 0.135 - 1e-9)
+            for scale in (1.0, 0.9, 0.7):  # the floor holds after the speed scale
+                times = [hi.plan_move(random.Random(s), 0, 0, d, 0, 40, scale)[-1][0] for s in range(200)]
+                self.assertGreaterEqual(min(times), 0.145 - 1e-9)
         self.assertLess(min(hi.plan_move(random.Random(s), 0, 0, 40, 0, loose=True)[-1][0] for s in range(200)), 0.135)
+
+    def test_two_backspaces_are_one_finger_pressing_twice(self):
+        gaps = []
+        for seed in range(200):
+            events = [dict(k="char", ch="w", gap=100, hold=60), dict(k="back", gap=100, hold=60),
+                      dict(k="back", gap=100, hold=60), dict(k="char", ch="a", gap=100, hold=60)]
+            gaps.append(hi.set_pace(events, "a", 90, random.Random(seed))[2]["gap"])
+        self.assertTrue(85 <= min(gaps) < 95 and 120 < max(gaps) <= 130, (min(gaps), max(gaps)))
 
     def test_second_strokes_are_short_and_joined(self):
         orig, seen = hi._sample_legs, {}
@@ -1359,7 +1375,8 @@ class PlanTest(unittest.TestCase):
                     overlaps.append((legs[0][1] - legs[1][0]) / legs[0][1])
         self.assertLessEqual(max(gaps), 110 + 1e-6)
         self.assertTrue(60 <= statistics.median(gaps) <= 100, statistics.median(gaps))
-        self.assertTrue(-0.03 - 1e-9 <= min(overlaps) < 0)
+        # Every second stroke starts before the first has ended.
+        self.assertTrue(0.04 - 1e-9 <= min(overlaps) < 0.06, min(overlaps))
         self.assertTrue(0.25 <= over / fixed <= 0.40, over / fixed)
 
     def test_repositions_are_spaced_over_the_take(self):
@@ -1519,7 +1536,7 @@ class PlanTest(unittest.TestCase):
                       for c in (a, b)]
             return hi.set_pace(events, "ab", wpm, random.Random(8))[1]["gap"]
 
-        self.assertTrue(45 <= gap("", "") <= 65)
+        self.assertTrue(85 <= gap("", "") <= 130)
         self.assertTrue(72 <= gap("0", "0", wpm=90) <= 110)
         for ch in 'B~!@#$%^&*()_+{}|:"<>?':
             self.assertTrue(35 <= gap(" ", ch) - gap(" ", "b") <= 110)

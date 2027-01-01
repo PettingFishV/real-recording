@@ -380,7 +380,9 @@ class CheckTest(unittest.TestCase):
         smooth = [round(120 * math.sin(math.pi * (i + 0.5) / 18) ** 2) for i in range(18)]
         self.assertLess(qc.spike(track(smooth)), 0.1)
         self.assertEqual(qc.spike(track([0, 0])), 0.0)
+        self.assertEqual((qc.SPIKE_FROM, qc.SPIKE), (250, 0.20))
         self.assertEqual(self.bad(spike=[(3.0, 0.2)]), [])
+        self.assertEqual(self.bad(spike=[(3.0, 0.23)]), ["steady strokes"])
         self.assertEqual(self.bad(spike=[(3.0, 0.35)]), ["steady strokes"])
         self.assertEqual(self.bad(spike=[(3.0, 0.35)], actions=ACTIONS + [{**move(500, 1), "real": True}]), [])
 
@@ -393,7 +395,7 @@ class CheckTest(unittest.TestCase):
         points = [(i / 60, 100 * min(i, 8), 0) for i in range(30)] + [(i / 60, 800 + 40 * min(i - 30, 8), 0) for i in range(30, 60)]
         facts = finish.pointer_facts(points, [], None, 0.0, 60)
         self.assertEqual([t for t, _ in facts["jitter"]], [0.0])
-        self.assertEqual([t for t, _ in facts["spike"]], [0.0])  # from 400 px
+        self.assertEqual([t for t, _ in facts["spike"]], [0.0, 0.5])  # from 250 px, jitter only from 650
 
     def test_planner_seldom_fails_the_motion_checks(self):
         rng, bad = random.Random(5), 0

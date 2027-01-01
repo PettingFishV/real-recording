@@ -14,8 +14,8 @@ POINTER = 150        # changed pixels of a 480x270 picture: more than a moved po
 LATE = 40            # ms an input event came after its plan
 LONG = 650           # px from end to end from which the speed of a move is judged frame by frame
 JITTER = 0.08        # rms of the part of the speed that flips between frames, over its peak; planned moves stay near 0.05
-SPIKE_FROM = 400     # px from end to end from which single frames are judged
-SPIKE = 0.25         # one frame's speed against the mean of its neighbours, over the peak, where fast
+SPIKE_FROM = 250     # px from end to end from which single frames are judged
+SPIKE = 0.20         # one frame's speed against the mean of its neighbours, over the peak, where fast
 BUSY = "no repeated frames", "even capture", "input on time", "steady strokes"  # failures of a machine that did not keep up
 
 
