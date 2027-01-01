@@ -4,6 +4,7 @@ import json
 import math
 import os
 import random
+import statistics
 import sys
 import tempfile
 import unittest
@@ -217,7 +218,7 @@ class RestTest(unittest.TestCase):
             clock[0] += plan[-1][0]
         hand.follow = follow
         page = mock.Mock()
-        page.evaluate.side_effect = lambda js, arg: ("blank" if bare else "") if js == record.BLANK_JS else True
+        page.evaluate.side_effect = lambda js, arg=None: ("blank" if bare else "") if js == record.BLANK_JS else True
         return record.Ui(hand, page, SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
 
     def test_a_read_takes_its_time_and_shifts_now_and_then(self):
@@ -267,6 +268,86 @@ class RestTest(unittest.TestCase):
         self.assertTrue(all(math.dist(p[0][1:], p[-1][1:]) <= 14 for _, p, _ in self.plans))
         gaps = [b[0] - a[0] - a[1][-1][0] for a, b in zip(self.plans, self.plans[1:])]
         self.assertTrue(all(g >= 0.4 - 1e-6 for g in gaps), gaps)
+
+    def wait(self, ui, seconds):
+        start = self.clock[0]
+        with mock.patch.object(record.time, "perf_counter", lambda: self.clock[0]):
+            ui.wait_until(lambda: self.clock[0] >= start + seconds, settle=(0.1, 0.1))
+
+    def test_a_wait_shifts_late_and_seldom_and_not_over_a_page_being_rebuilt(self):
+        first = []
+        for seed in range(200):
+            ui, start, n = self.ui(seed), self.clock[0], len(self.plans)
+            self.wait(ui, 1.5)
+            first += [at - start for at, _, _ in self.plans[n:n + 1]]
+        self.assertGreaterEqual(min(first), 0.65)
+        self.assertTrue(0.25 <= len(first) / 200 <= 0.60, len(first))
+        self.plans.clear()
+        for seed in range(60):
+            ui = self.ui(seed)
+            ui.page.evaluate.side_effect = lambda js, arg=None: "loading" if arg is None else True
+            self.wait(ui, 3)
+            ui = self.ui(seed)
+            ui.oy = 500  # the pointer is on the browser's own controls
+            self.wait(ui, 3)
+        self.assertEqual(self.plans, [])
+
+    def clicked(self, seed, ago=0.13):
+        ui = self.ui(seed)
+        ui.hand.moved = self.clock[0]
+        self.clock[0] += 0.08
+        ui.hand.released_at = self.clock[0]
+        self.clock[0] += ago
+        return ui
+
+    def test_a_pause_after_a_click_is_drawn_once(self):
+        """Counted from the release or the page's answer: what was waited since is part of it."""
+        familiar = []
+        for seed in range(600):
+            ui = self.clicked(seed)
+            self.wait(ui, 0.3)
+            ready = self.clock[0] - 0.1
+            self.wait(ui, 0)  # true at the first look: no new pause
+            ui.read(0.18, 0.42)
+            familiar.append(self.clock[0] - ready)
+        self.assertEqual(self.plans, [])
+        # 0.1 s each of settling is a floor.
+        self.assertTrue(0.2 - 1e-6 <= min(familiar) and max(familiar) <= 1.4 + 0.06, (min(familiar), max(familiar)))
+        self.assertTrue(0.35 <= statistics.median(familiar) <= 0.43, statistics.median(familiar))
+        self.assertTrue(0.2 <= statistics.mean(f < 0.3 for f in familiar) <= 0.45)
+        for seed in range(100):
+            ui = self.clicked(seed)
+            released = ui.hand.released_at
+            ui.read(0.85, 1.35)
+            self.assertTrue(0.85 - 1e-6 <= self.clock[0] - released <= 1.35 + 1e-6)
+            start = self.clock[0]  # a second read has nothing left to count from
+            ui.read(0.5, 0.6)
+            self.assertTrue(0.5 - 1e-6 <= self.clock[0] - start <= 0.6 + 1e-6)
+
+    def test_what_is_done_after_the_click_ends_its_pause(self):
+        for what in "moved", "acted", "on_keys":
+            for seed in range(40):
+                ui = self.clicked(seed, ago=2.0)
+                setattr(ui.hand, what, True if what == "on_keys" else self.clock[0])
+                start = self.clock[0]
+                ui.read(0.2, 0.4)
+                self.assertTrue(0.2 - 1e-6 <= self.clock[0] - start <= 0.4 + 1e-6, what)
+
+    def test_the_hand_notes_when_it_let_go_and_when_it_last_acted(self):
+        hand, clock = hi.Hand(4, hi.ME, None, self.path), self.clock
+        hand.at, hand.check, hand.press, hand.release = (100, 100), lambda: None, lambda: None, lambda: None
+        hand._mouse = hand._key = lambda *a, **kw: None
+        hand.now = lambda: clock[0]
+        hand.wait = lambda lo, hi_v=None: clock.__setitem__(0, clock[0] + lo)
+        hand.follow = lambda plan, *a, **kw: None
+        with mock.patch.object(hi.time, "sleep", lambda s: None):
+            hand.click(500, 300)
+            self.assertAlmostEqual(clock[0] - hand.released_at, 0.08)
+            hand.scroll(3)
+            self.assertEqual(hand.acted, clock[0])
+            clock[0] += 1
+            hand.hotkey("ctrl", "back")
+            self.assertEqual(hand.acted, clock[0])
 
     def test_the_touch_after_the_keys_is_a_recorded_shift(self):
         hand = hi.Hand(4, hi.ME, None, self.path)

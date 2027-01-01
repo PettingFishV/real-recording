@@ -2,9 +2,13 @@
 
 ## Unreleased
 
-- `--speed me`: pauses last as long as the flow says, and the pointer shifts in about three of ten longer ones. The shifts are your own recorded ones of 3-14 px; 20-60 px only on bare page in pauses over 1.2 s. A hover and `drift=False` keep the pointer still. The strokes file is cut again once for this.
+- `--speed me`: a pause is drawn once and counted from the click's release or the page's answer, whichever is later. After one, `ui.read(lo, hi)` with `lo` under 0.45 s takes 0.12-1.4 s, mostly about 0.38 s; other pauses last as long as the flow says.
+- `--speed me`: while a page loads, the first small shift comes after 0.65 s or more and is rare; there is none while the page is being rebuilt or on the browser's own controls.
+- After the keys, the nudge right before a move comes four times in ten and is followed by 0.04-0.16 s of rest. `ui.back_to_mouse()` in a flow keeps its longer one.
+- Planned typing: the same key with and without Shift, such as `$` then `4`, is at least 150-240 ms apart.
+- `--speed me`: the pointer shifts in about three of ten longer ones. The shifts are your own recorded ones of 3-14 px; 20-60 px only on bare page in pauses over 1.2 s. A hover and `drift=False` keep the pointer still. The strokes file is cut again once for this.
 - `--speed me`: after typing or a shortcut the hand nudges the mouse with a recorded small shift, or a planned one when there is none.
-- The first key comes at least 0.30-0.80 s, mostly about 0.42 s, after the pointer last moved.
+- The first key comes at least 0.30-1.10 s, mostly about 0.42 s, after the pointer last moved.
 - Planned typing: each text has its own tempo, 0.78-1.25 times the set speed, which the pauses around a correction do not follow.
 - A resting pointer on the browser's own controls shifts at most 6 px and never into the tabs.
 - Flows can now call `ui.back_to_mouse()` after typing or using a keyboard shortcut.

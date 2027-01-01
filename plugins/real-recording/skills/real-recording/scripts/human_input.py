@@ -410,6 +410,15 @@ def _one_finger(a, b):
     return a["k"] == "back" or (x and y and FINGER.get(x, x) == FINGER.get(y, y))
 
 
+SHIFTED = dict(zip('~!@#$%^&*()_+{}|:"<>?', "`1234567890-=[]\\;',./"))  # US layout, as the recorder sets it
+
+
+def _shift_flips(a, b):
+    """The same physical key twice, once with Shift and once without: $ then 4."""
+    x, y = a.get("ch", ""), b.get("ch", "")
+    return bool(x and y and x != y and SHIFTED.get(x, x.lower()) == SHIFTED.get(y, y.lower()))
+
+
 def _one_hand(a, b):
     """Both keys on the same hand; the thumb on the space bar belongs to neither."""
     i, j = (FINGER.get(e.get("ch", "").lower(), 8) for e in (a, b))
@@ -516,7 +525,9 @@ def set_pace(events, text, wpm, rng, habits=None):
             prev_repeat = tap
             continue
         prev_repeat = None
-        if _one_finger(a, b):
+        if _shift_flips(a, b):
+            floor = rng.uniform(150, 240)  # up, Shift, down again
+        elif _one_finger(a, b):
             floor = _clip(rng.lognormvariate(math.log(122), 0.22), 85, 190)
         elif short:
             if not _one_hand(a, b):
@@ -711,6 +722,8 @@ class Hand:
         self.rng = random.Random(self.seed)
         self.down, self.button, self.at, self.foreign = {}, False, None, None
         self.moved = None  # now() when the pointer last moved
+        self.released_at = None  # now() when the last click let go
+        self.acted = None  # now() after the last keys or scrolling
         self.on_keys = False
         self.memory = {}  # what one planned move leaves to the next
         self.bounds = None  # (left, top, right, bottom): a stray throw must not leave this screen
@@ -815,18 +828,19 @@ class Hand:
                                             getattr(self, "memory", None))
         return plan, real[1] if real else None
 
-    def touch(self, allowed=None):
+    def touch(self, allowed=None, brisk=False):
         """Back from the keys: the hand takes hold of the mouse, nudging it 3-10 px, before it moves off.
         Three times in ten it only pauses. With recorded strokes the nudge is a small shift once made by this hand.
+        brisk: a move follows at once, so six in ten have no nudge and the rest after one is short.
         allowed(plan): whether the nudge may be made; without it there is none."""
         self.on_keys = False
         self.wait(0.15, 0.35)
-        if not allowed or not self.at or self.rng.random() < 0.3:
+        if not allowed or not self.at or self.rng.random() < (0.6 if brisk else 0.3):
             return
         x, y = self.at
         if self.strokes and self.bounds and (plan := self.strokes.fidget(self.rng, x, y, self.bounds, within=0.6, allowed=allowed)):
             self.follow(plan, real=True)
-            return self._settle()
+            return self._settle(brisk)
         for _ in range(8):
             far, turn, span = self.rng.uniform(3, 10), self.rng.uniform(0, math.tau), self.rng.uniform(0.12, 0.25)
             n = round(span * 120)
@@ -834,11 +848,12 @@ class Hand:
                     for i in range(n + 1)]
             if allowed(plan):
                 self.follow(plan)
-                return self._settle()
+                return self._settle(brisk)
 
-    def _settle(self):
+    def _settle(self, brisk=False):
         """The hand closes on the mouse first; a throw right after the nudge would be one jerk."""
-        self.wait(_clip(self.rng.lognormvariate(math.log(0.14), 0.4), 0.06, 0.35))
+        middle, spread, least, most = (0.08, 0.35, 0.04, 0.16) if brisk else (0.14, 0.4, 0.06, 0.35)
+        self.wait(_clip(self.rng.lognormvariate(math.log(middle), spread), least, most))
 
     def move(self, x, y, size=40, slow=1.0, care=1.0, loose=False):
         if self.on_keys:
@@ -922,6 +937,7 @@ class Hand:
             hold = _clip(real["hold"] / 1000, 0.04, 0.2) if real else button_hold(self.rng, self.mouse_habits)
             time.sleep(max(0, hold - elapsed))
             self.release()
+        self.released_at = self.now()
         self.wait(0.08, 0.18)  # the hand does not leave in the same instant
 
     def drag(self, x0, y0, x1, y1, size=40, keys=()):
@@ -949,6 +965,7 @@ class Hand:
             self.check()
             self._mouse(WHEEL, data=-120 if notches > 0 else 120)
         self.wait(0.3, 0.5)  # the page glides to a stop
+        self.acted = self.now()
 
     # --- keyboard ---
 
@@ -974,7 +991,7 @@ class Hand:
         for vk in reversed(vks):
             time.sleep(self.rng.uniform(0.02, 0.06))
             self._key(vk, up=True)
-        self.on_keys = True
+        self.on_keys, self.acted = True, self.now()
 
     def _typing_key(self, text, paste_code, fixes, knobs):
         return (text, bool(paste_code), tuple(fixes) if fixes is not None else None, tuple(sorted(knobs.items())))
@@ -1046,7 +1063,7 @@ class Hand:
         # From the mouse to the keys the hand needs a moment, whatever was waited before.
         moved, first = getattr(self, "moved", None), None
         if not self.on_keys and moved is not None:
-            first = moved + _clip(self.rng.lognormvariate(math.log(0.42), 0.25), 0.30, 0.80)
+            first = moved + _clip(self.rng.lognormvariate(math.log(0.42), 0.38), 0.30, 1.10)
         saved = None
         if any(e["k"] == "paste" for e in events):
             saved = _clipboard()
@@ -1055,7 +1072,7 @@ class Hand:
         finally:
             if saved is not None:
                 _clipboard(saved)
-        self.on_keys = not (nudge and self.at)
+        self.on_keys, self.acted = not (nudge and self.at), self.now()
         if nudge and self.at:
             # Optional return-to-mouse shift when the caller knows the hand leaves the keyboard.
             self.wait(0.12, 0.22)

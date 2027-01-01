@@ -1571,6 +1571,14 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(len(after), len(plans))
         self.assertTrue(0.06 <= min(after) and max(after) <= 0.35 and 0.12 <= statistics.median(after) <= 0.16)
         self.assertTrue(all(3 <= math.dist((300, 300), p[-1][1:]) <= 10 and 0.12 <= p[-1][0] <= 0.25 for p in plans))
+        # Right before a move the nudge is rarer and the rest after it short.
+        waits.clear(), plans.clear()
+        for _ in range(400):
+            hand.touch(lambda plan: True, brisk=True)
+        self.assertTrue(0.33 <= len(plans) / 400 <= 0.47, len(plans))
+        after = [w[0] for w in waits if w != (0.15, 0.35)]
+        self.assertEqual(len(after), len(plans))
+        self.assertTrue(0.04 <= min(after) and max(after) <= 0.16 and 0.07 <= statistics.median(after) <= 0.09)
         # Where every nudge would change something, and without a check, the hand only pauses.
         plans.clear()
         hand.touch(lambda plan: False)
@@ -1585,7 +1593,9 @@ class PlanTest(unittest.TestCase):
             mouse.reset_mock()
             call()
             self.assertEqual([c[0] for c in mouse.mock_calls][:2], ["touch", then])
-            self.assertEqual(mouse.touch.call_args.args, (ui.same_place,))
+            self.assertEqual(mouse.touch.call_args, mock.call(ui.same_place, brisk=True))
+        ui.back_to_mouse()  # asked for by the flow, as during a wait: the full touch
+        self.assertEqual(mouse.touch.call_args, mock.call(ui.same_place))
         mouse.on_keys = False
         mouse.reset_mock()
         ui.move((600, 300))
@@ -1778,6 +1788,12 @@ class PlanTest(unittest.TestCase):
 
         self.assertTrue(85 <= gap("", "") <= 130)
         self.assertTrue(70 <= gap("0", "0", wpm=90) <= 135)
+        # One key with and without Shift: up, Shift, down again.
+        for a, b in "$4", "4$", "aA", "Tt", ":;", '"\'', "|\\", "~`", "<,", "+=":
+            for wpm in 50, 200:
+                self.assertGreaterEqual(gap(a, b, wpm), 150 - 1e-9, (a, b))
+        self.assertLess(gap("$", "5", 200), 150)
+        self.assertFalse(hi._shift_flips(dict(k="back"), dict(k="back")))
         for ch in 'B~!@#$%^&*()_+{}|:"<>?':
             self.assertTrue(35 <= gap(" ", ch) - gap(" ", "b") <= 110)
 
@@ -1880,8 +1896,9 @@ class PlanTest(unittest.TestCase):
                 first.clear()
                 hand.type("a")
                 waits.append(first[0] - hand.moved)
-            self.assertTrue(0.30 - 1e-6 <= min(waits) and max(waits) <= 0.80 + 1e-6, (min(waits), max(waits)))
+            self.assertTrue(0.30 - 1e-6 <= min(waits) and max(waits) <= 1.10 + 1e-6, (min(waits), max(waits)))
             self.assertTrue(0.39 <= statistics.median(waits) <= 0.45)
+            self.assertGreater(statistics.quantiles(waits, n=10)[-1], 0.60)  # spread, not one usual time
             # Hands that lie on the keys, and a pointer at rest for long, add nothing.
             for hand.on_keys, rest in (True, 0.05), (False, 3.0):
                 clock[0] += 5

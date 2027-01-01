@@ -152,6 +152,7 @@ def bring_up(hwnd, x, y):
 UNHURRIED = 1.8, 3.0  # times the duration of a move that has no target to hit
 TAB_STRIP = 41  # CSS px from the top of a maximised Chrome window to its toolbar
 DRIFT_MIDDLE, DRIFT_MOST = 3.0, 14.0  # px a resting hand shifts: median, longest
+FAMILIAR = 0.45  # s: a read() that starts below this is a step the user knows, not a result to look at
 
 # What answers the pointer: a move stays over one of these, and a rest is taken beside them.
 HOSTS = ("button,a,[role=tab],[role=button],[role=option],input,textarea,select,[aria-label],.ant-select-selector,.ant-select-item,.viztype-selector-container")
@@ -187,6 +188,8 @@ class Ui:
         self.t0, self.marks = time.perf_counter(), []
         self._repositions, self._shifted = 0, None
         self._drift_free = None  # hand.now() before which no further small shift is made
+        self._ready_at = None  # hand.now() when the page last gave what was waited for
+        self._read_at = None  # hand.now() after the last read()
 
     def calibrate(self):
         """Find where the page's (0, 0) is on screen from one real mouse move."""
@@ -238,6 +241,19 @@ class Ui:
         if self._on_keys():
             self.hand.touch(self.same_place)
 
+    def _take_mouse(self):
+        """back_to_mouse() right before a move: the nudge is rarer and the rest after it shorter."""
+        if self._on_keys():
+            self.hand.touch(self.same_place, brisk=True)
+
+    def _pause_start(self):
+        """hand.now() when the pause still running began: the last click let go or the page was ready, whichever
+        came later. None when something else has been done since."""
+        since = [t for t in (getattr(self.hand, "released_at", None), self._ready_at) if isinstance(t, float)]
+        later = [t for t in (getattr(self.hand, k, None) for k in ("moved", "acted")) if isinstance(t, float)]
+        later += [self._read_at] if self._read_at is not None else []
+        return max(since) if since and max(since) >= max(later, default=-math.inf) else None
+
     def _rebuilding(self):
         try:
             return self.page.evaluate("document.readyState") == "loading"
@@ -249,7 +265,9 @@ class Ui:
         toward: the target that comes next, if the hand may already edge towards it."""
         start = time.perf_counter()
         end = start + timeout
-        next_drift = start + self.hand.rng.uniform(0.18, 0.34)
+        own = self.hand.strokes
+        next_drift = start + self.hand.rng.uniform(*((0.65, 1.15) if own else (0.18, 0.34)))
+        asked_at = self.hand.now()
         anchor, asked = self.hand.at, False
         while not (got := condition()):
             now = time.perf_counter()
@@ -267,12 +285,13 @@ class Ui:
             if now >= next_drift:
                 if anchor is None and self.hand.at:
                     anchor = self.hand.at
-                if self.hand.at and self.page and not self._on_keys() and self.hand.rng.random() < 0.90:
+                if self.hand.at and self.page and not self._on_keys() and self.hand.rng.random() < (0.25 if own else 0.90):
                     cooled = self._cooled()
                     if not cooled:  # only the shift of a page being rebuilt does not wait
                         plan, real = None if self.hand.strokes or not self._rebuilding() else self._reload_drift(), False
-                    elif self.hand.strokes:
-                        plan, real = self._own_shift(0.6)
+                    elif own:  # eyes on a page being rebuilt or on the browser's controls: the hand lies still
+                        still = self.hand.at[1] < self.oy or self._rebuilding()
+                        plan, real = (None, False) if still else self._own_shift(0.6)
                     else:
                         plan = self._pick_read_drift(0.45, anchor) or self._reload_drift()
                         real = False
@@ -283,6 +302,11 @@ class Ui:
                         continue
                 next_drift = time.perf_counter() + self._drift_gap()
             self.hand.wait(0.05)
+        if own:
+            now = self.hand.now()
+            # What was there at the first look starts no new pause.
+            if now - asked_at > 0.1 or self._pause_start() is None:
+                self._ready_at = now
         self.hand.wait(*settle)
         moved = getattr(self.hand, "moved", None)
         if (not self.hand.strokes and self.page and self.hand.at and isinstance(moved, float)
@@ -351,13 +375,13 @@ class Ui:
 
     def move(self, target, loose=False):
         """loose: no exact target, as when the pointer only gets out of the way."""
-        self.back_to_mouse()
+        self._take_mouse()
         self.hand.move(*self.aim(target), loose=loose)
 
     def click(self, target, times=1, text=False, reaim=False, arrow=False):
         """text: a field with words, aimed at their start. arrow: a drop-down, whose arrow is hit now and then.
         reaim: a pointer already inside the target but well off its middle still makes a short move."""
-        self.back_to_mouse()
+        self._take_mouse()
         bx, by, bw, bh = self.box(target)
         if self._covered(bx + bw / 2, by + bh / 2):
             self._uncover(bx + bw / 2, by + bh / 2)
@@ -486,7 +510,7 @@ class Ui:
         return plan
 
     def drag(self, start, end, keys=()):
-        self.back_to_mouse()
+        self._take_mouse()
         (x0, y0, size), (x1, y1, _) = self.aim(start), self.aim(end)
         self.hand.drag(x0, y0, x1, y1, size, keys)
 
@@ -581,10 +605,17 @@ class Ui:
     def read(self, lo=0.8, hi=1.2, drift=True, reposition=True, toward=None):
         """Give the viewer time to read. A small shift must stay over the same element or outside the page.
         A longer pause may also move the pointer to a bare spot nearby, towards `toward` if given;
-        reposition=False where the pointer must stay, as on a hover."""
+        reposition=False where the pointer must stay, as on a hover.
+        With recorded strokes the time since the click or the page's answer counts as part of the pause, and a
+        pause after one with lo under FAMILIAR takes a hand's usual time instead of lo..hi."""
         hand = self.hand
-        duration = hand.rng.uniform(lo, hi)
-        end = hand.now() + duration
+        since = self._pause_start() if hand.strokes and not self._on_keys() else None
+        familiar = since is not None and lo < FAMILIAR
+        if familiar:
+            duration = min(1.4, max(0.12, hand.rng.lognormvariate(math.log(0.38), 0.5)))
+        else:
+            duration = hand.rng.uniform(lo, hi)
+        end = (hand.now() if since is None else since) + duration
         if self._on_keys():  # the hand is not on the mouse
             return hand.wait(max(0, end - hand.now()))
         if not hand.strokes:
@@ -631,7 +662,7 @@ class Ui:
                     self._drifted()
             return hand.wait(max(0, end - hand.now()))
         # A hand that has just clicked mostly rests: a shift now and then, and only in a pause with room around it.
-        if drift and reposition and duration >= 0.65 and self._cooled() and hand.rng.random() < 0.3:
+        if drift and reposition and not familiar and end - hand.now() >= 0.65 and self._cooled() and hand.rng.random() < 0.3:
             tail = hand.rng.uniform(0.15, 0.30)
             plan, real = self._own_shift(end - hand.now() - tail - 0.08, wide=duration > 1.2)
             if plan:
@@ -639,6 +670,7 @@ class Ui:
                 hand.follow(plan, **({"real": True} if real else {}))
                 self._drifted()
         hand.wait(max(0, end - hand.now()))
+        self._read_at = hand.now()
 
     def _in_screen(self, x, y):
         bounds = getattr(self.hand, "bounds", None)
