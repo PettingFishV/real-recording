@@ -235,7 +235,7 @@ class Studio:
             hi.time = record.time = time
             with deadline():
                 app.close()
-        stage("take: closed")
+        stage(f"take: closed; first keys, ms: {first_keys(log)}")
         if not last and (at := finish.doomed(got.raw, got.start, got.length, args.fps, trail, pace)):
             return {"name": name, "seed": seed, "pace": pace, "out": out, "repeats": 999,
                     "checks": [("no repeated frames", False, "take", f"the capture stalled in a stroke at {', '.join(map(str, at[:4]))} s: the machine was busy")]}
@@ -258,6 +258,10 @@ class Studio:
             self.pw.stop()
         self.screen.stop()
         self.logs.close()
+
+
+def first_keys(actions):
+    return [{k: a[k] for k in ("chars", "fixes", "waited", "first", "behind") if k in a} for a in actions if a["k"] == "type"]
 
 
 def tiles(times, marks, most=6):
@@ -310,6 +314,7 @@ def run(job):
                 return {"pass": False, "reason": f"dry run{'' if name == 'clip' else ' of ' + name}: {problem}", "kind": "flow", "on_screen": seen}
             expected[name] = marks
             late += qc.failed(qc.typing_checks(actions))
+            stage(f"waited and behind in real ms: {first_keys(actions)}")
             say(f"DRY RUN {'' if name == 'clip' else name + ' '}ok in {time.time() - t:.0f} s")
         seed, taken = job.seed, {name: [] for name, _ in job.targets}
         if job.dry:
