@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Planned pointer: overshoots mostly continue along the way instead of hooking sideways, and a hook takes the other side from the last overshoot; the pause before a click is a little longer and gliding presses are rarer.
+- Planned pointer: after typing or a shortcut the hand nudges the mouse before the next move; a reposition waits for the last small shift, starts without single-pixel sticking, and the first drift of a read no longer comes at a fixed time.
 - Planned typing: a correction always fixes something wrong; right text is no longer erased and typed again.
 - Planned pointer: small shifts wait for each other, so they no longer come in pairs, and a still pointer waits a different time before one; shifts after a click are rarer.
 - Planned pointer: after typing or a shortcut the pointer lies until the next move or click.

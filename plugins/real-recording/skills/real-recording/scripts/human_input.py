@@ -103,11 +103,13 @@ def _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, wobble=1.0, s2_bl
     return out
 
 
-def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, habits=PLAIN, bounds=None):
+def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, habits=PLAIN, bounds=None,
+              memory=None):
     """[(seconds, x, y), ...]: one fast curved throw that lands beside the target, then none to two
     slower corrections. size: px across the target; small ones take longer and more corrections.
     scale multiplies durations, care divides the misses and the curve. loose: anywhere near (x1, y1) will do, so one
-    unhurried stroke, now and then with a small drift at its end. habits: a profile's mouse part."""
+    unhurried stroke, now and then with a small drift at its end. habits: a profile's mouse part.
+    memory: a dict kept between moves, so that a hook does not go past on the side of the last overshoot."""
     dx, dy = x1 - x0, y1 - y0
     dist = math.hypot(dx, dy)
     if dist < 2:
@@ -142,11 +144,15 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     def sample_overshoot():
         cap = min(40, 0.055 * dist)
         u = rng.random()
-        if u < 0.65:
+        if u < 0.20:
             kind = "hook"
             m = min(rng.triangular(16, 36, 23), cap)
-            ang = math.atan2(dy, dx) + rng.choice((-1, 1)) * rng.uniform(0.75, 1.35)
-        elif u < 0.95:
+            sign, turned = rng.choice((-1, 1)), rng.uniform(0.45, 0.85)
+            last = memory.get("side") if memory else None
+            if last and sign * (dx * last[1] - dy * last[0]) > 0:
+                sign = -sign
+            ang = math.atan2(dy, dx) + sign * turned
+        elif u < 0.85:
             kind = "micro"
             m = min(rng.uniform(6, 14), cap)
             ang = math.atan2(dy, dx) + rng.choice((-1, 1)) * rng.uniform(0.24, 0.58)
@@ -194,6 +200,10 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
                 py = 2 * y1 - py  # reflect off the bottom margin instead of sitting on y = by1
             kept.append((_clip(px, bx0, bx1), _clip(py, by0, by1)))
         ends = kept + [ends[-1]]
+    if overshot and memory is not None and len(ends) > 1:
+        # Which side of the way it went past, as a direction on the screen.
+        across = ((ends[0][0] - x1) * -dy + (ends[0][1] - y1) * dx) / (dist * dist)
+        memory["side"] = (-dy * across, dx * across)
     ax, ay, dur0, prev_d = x0, y0, first, first
     for i, (bx, by) in enumerate(ends):
         span = math.hypot(bx - ax, by - ay)
@@ -363,7 +373,7 @@ def _about(rng, middle, sigma, lo, hi, wide):
 
 
 def pause_before_click(rng, scale=1.0, habits=PLAIN):
-    return _about(rng, 0.068, 0.58, 0.018, 0.22, habits["dwell_spread"]) * scale * habits["dwell"]
+    return _about(rng, 0.10, 0.58, 0.018, 0.30, habits["dwell_spread"]) * scale * habits["dwell"]
 
 
 def button_hold(rng, habits=PLAIN):
@@ -684,6 +694,7 @@ class Hand:
         self.down, self.button, self.at, self.foreign = {}, False, None, None
         self.moved = None  # now() when the pointer last moved
         self.on_keys = False
+        self.memory = {}  # what one planned move leaves to the next
         self.bounds = None  # (left, top, right, bottom): a stray throw must not leave this screen
         self.us = user32.LoadKeyboardLayoutW("00000409", 0) if WINDOWS else None
         self.log = []  # what was played, for the take's report
@@ -782,10 +793,29 @@ class Hand:
         # With the button down people steer; that is planned. Everything else is a stroke once made by hand.
         real = self.strokes and care == 1 and self.strokes.move(self.rng, x0, y0, x, y, self.bounds, loose)
         plan = real[0] if real else plan_move(self.rng, x0, y0, x, y, size, self.speed["mouse"] * slow, care, loose,
-                                            self.mouse_habits, getattr(self, "bounds", None))
+                                            self.mouse_habits, getattr(self, "bounds", None),
+                                            getattr(self, "memory", None))
         return plan, real[1] if real else None
 
+    def touch(self, allowed=None):
+        """Back from the keys: the hand takes hold of the mouse, nudging it 3-10 px, before it moves off.
+        allowed(plan): whether the nudge may be made; without it the hand only pauses."""
+        self.on_keys = False
+        self.wait(0.15, 0.35)
+        if not allowed or self.strokes or not self.at:
+            return
+        x, y = self.at
+        for _ in range(8):
+            far, turn, span = self.rng.uniform(3, 10), self.rng.uniform(0, math.tau), self.rng.uniform(0.12, 0.25)
+            n = round(span * 120)
+            plan = [(span * i / n, x + far * math.cos(turn) * _ease(i / n), y + far * math.sin(turn) * _ease(i / n))
+                    for i in range(n + 1)]
+            if allowed(plan):
+                return self.follow(plan)
+
     def move(self, x, y, size=40, slow=1.0, care=1.0, loose=False):
+        if self.on_keys:
+            self.touch()
         self.on_keys = False
         plan, real = self._move_plan(x, y, size, slow, care, loose)
         self.follow(plan, **({"real": True} if real else {}))
@@ -831,6 +861,8 @@ class Hand:
         self._mouse(LEFT_UP)
 
     def click(self, x, y, size=40, times=1, glide=True, slow=1.0):
+        if self.on_keys:
+            self.touch()
         self.on_keys = False
         plan, real = self._move_plan(x, y, size, slow)
         press_at = None
@@ -840,7 +872,7 @@ class Hand:
             end = round(x), round(y)
             while len(plan) > 2 and tuple(map(round, plan[-2][1:])) == end:
                 plan.pop()
-            if glide and move_dist >= SHORT_MOVE and size >= 14 and times == 1 and self.rng.random() < 0.26:
+            if glide and move_dist >= SHORT_MOVE and size >= 14 and times == 1 and self.rng.random() < 0.15:
                 for i in range(len(plan) - 2, 0, -1):
                     if math.dist(end, tuple(map(round, plan[i][1:]))) > 1.0 or plan[-1][0] - plan[i][0] > 0.025:
                         break

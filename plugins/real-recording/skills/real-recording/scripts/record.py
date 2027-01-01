@@ -228,6 +228,11 @@ class Ui:
         """Seconds a pointer lies before it counts as still, a different time each time."""
         return min(2.5, max(0.35, self.hand.rng.lognormvariate(math.log(0.9), 0.5)))
 
+    def _back_to_mouse(self):
+        """After typing or a shortcut, a first small touch over what the pointer is on."""
+        if self._on_keys():
+            self.hand.touch(self.same_place)
+
     def _rebuilding(self):
         try:
             return self.page.evaluate("document.readyState") == "loading"
@@ -245,7 +250,7 @@ class Ui:
             now = time.perf_counter()
             if now > end:
                 raise RuntimeError(f"still waiting after {timeout} s")
-            if not asked and now - start >= 0.6 and not self._on_keys():
+            if not asked and now - start >= 0.6 and not self._on_keys() and self._cooled():
                 asked = True
                 plan = self._reposition(0.35, toward)
                 if plan:
@@ -344,11 +349,13 @@ class Ui:
 
     def move(self, target, loose=False):
         """loose: no exact target, as when the pointer only gets out of the way."""
+        self._back_to_mouse()
         self.hand.move(*self.aim(target), loose=loose)
 
     def click(self, target, times=1, text=False, reaim=False, arrow=False):
         """text: a field with words, aimed at their start. arrow: a drop-down, whose arrow is hit now and then.
         reaim: a pointer already inside the target but well off its middle still makes a short move."""
+        self._back_to_mouse()
         bx, by, bw, bh = self.box(target)
         if self._covered(bx + bw / 2, by + bh / 2):
             self._uncover(bx + bw / 2, by + bh / 2)
@@ -434,7 +441,13 @@ class Ui:
     def _loose_plan(self, spot):
         hand = self.hand
         slow = hand.speed["mouse"] * hand.rng.uniform(*UNHURRIED)  # going nowhere is no sprint
-        return hi.plan_move(hand.rng, *hand.at, *spot, 40, slow, 1.0, True, hand.mouse_habits, hand.bounds)
+        plan = hi.plan_move(hand.rng, *hand.at, *spot, 40, slow, 1.0, True, hand.mouse_habits, hand.bounds)
+        # Under 1.5 px the start is a few single steps with rests between: the pointer seems to stick.
+        for i, (t, x, y) in enumerate(plan):
+            if math.dist(plan[0][1:], (x, y)) >= 1.5:
+                lead = t - 1 / 120
+                return [(0.0, *plan[0][1:])] + [(t - lead, x, y) for t, x, y in plan[i:]]
+        return plan
 
     def _reposition(self, chance, toward=None, within=None):
         """The plan of a reposition, this often; half the time or more after 10 s without one. At most two,
@@ -463,6 +476,7 @@ class Ui:
         return plan
 
     def drag(self, start, end, keys=()):
+        self._back_to_mouse()
         (x0, y0, size), (x1, y1, _) = self.aim(start), self.aim(end)
         self.hand.drag(x0, y0, x1, y1, size, keys)
 
@@ -634,7 +648,7 @@ class Ui:
             lain = still or isinstance(moved, float) and end - moved > 0.8
             chance = 1.0 if not reposition else 0.55 if lain else 0.85
             if (drift and reposition and duration >= 0.5 and self.page
-                    and (plan := self._reposition(0.35, toward, end - hand.now() - 0.2))):
+                    and self._cooled() and (plan := self._reposition(0.35, toward, end - hand.now() - 0.2))):
                 lead = max(0.08, 0.4 * (end - hand.now() - plan[-1][0]))
                 hand.wait(hand.rng.uniform(0.08, min(lead, 0.25) if still else lead))
                 hand.follow(plan)
@@ -658,7 +672,7 @@ class Ui:
                         break
                     hi_wait = min(avail, 0.38 * rem) if two and seg == 0 else avail
                     if not seg and isinstance(moved, float):  # do not add to the stillness before this pause
-                        hi_wait = min(hi_wait, 0.15 if still else max(lead_lo, 0.65 - (hand.now() - moved)))
+                        hi_wait = min(hi_wait, 0.15 if still else max(lead_lo, self._patience() - (hand.now() - moved)))
                     hand.wait(hand.rng.uniform(lead_lo, max(lead_lo, hi_wait)))
                     if self._cooled():
                         hand.follow(plan)

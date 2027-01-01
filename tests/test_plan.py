@@ -32,7 +32,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "d0accc8123ef3893")
+        self.assertEqual(digest(motion(7)), "7a089900fa76b903")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -602,11 +602,11 @@ class PlanTest(unittest.TestCase):
                 hand.at = (0, 0)
                 hand.click(600, 200)
                 self.assertEqual(hand.at, (600, 200))
-            self.assertTrue(0.12 <= statistics.mean(d > 0 for d in pressed) <= 0.28)
+            self.assertTrue(0.06 <= statistics.mean(d > 0 for d in pressed) <= 0.18)
             self.assertLessEqual(max(pressed), 1.0 + 1e-9)
             self.assertTrue(rem_dts and max(rem_dts) <= 0.025 + 1e-9)
-            self.assertGreater(statistics.mean(0.035 <= t <= 0.11 for t in waits), 0.6)
-            self.assertTrue(0.055 <= statistics.median(waits) <= 0.082)
+            self.assertGreater(statistics.mean(0.05 <= t <= 0.18 for t in waits), 0.6)
+            self.assertTrue(0.085 <= statistics.median(waits) <= 0.118)
             self.assertGreater(statistics.mean(waits), statistics.median(waits))
             # Short moves (< 120 px) never glide.
             pressed.clear()
@@ -923,7 +923,7 @@ class PlanTest(unittest.TestCase):
             self.assertTrue(lo_f <= statistics.median(pframes) <= hi_f)
 
     def test_overshoot_three_shapes_apex_speed_and_short_skew(self):
-        """Overshoots mix 65% hooks, 30% micro and 5% sharp turns with a moving apex."""
+        """Overshoots mix 20% hooks, 65% micro and 15% sharp turns with a moving apex."""
         orig_sample = hi._sample_legs
         meta = {}
 
@@ -931,7 +931,7 @@ class PlanTest(unittest.TestCase):
             meta["legs"] = [list(lg) for lg in legs]
             return orig_sample(x0, y0, x1, y1, legs, *a, **kw)
 
-        hook_v, micro_v, sharp_v = [], [], []
+        hook_v, micro_v, sharp_v, angles = [], [], [], []
         rng_d = random.Random(707)
         with mock.patch.object(hi, "_sample_legs", spy):
             for s in range(1800):
@@ -949,14 +949,15 @@ class PlanTest(unittest.TestCase):
                     if 0 < p_pk < len(pts) - 1:
                         dt_c = pts[p_pk + 1][0] - pts[p_pk - 1][0]
                         vc = math.hypot(pts[p_pk + 1][1] - pts[p_pk - 1][1], pts[p_pk + 1][2] - pts[p_pk - 1][2]) / max(dt_c, 1e-9)
-                    if ang >= 0.75:
-                        self.assertTrue(0.28 <= overlap <= 0.42)
+                    if overlap >= 0.28:  # only a hook starts back this early
+                        self.assertTrue(overlap <= 0.42)
+                        self.assertTrue(0.45 - 1e-6 <= ang <= 0.85 + 1e-6, ang)
                         self.assertTrue(0.06 - 1e-9 <= (pts[-1][0] - dur0) / 0.78 <= 0.15 + 1e-9)
                         _, x, y = pts[p_pk]
                         incoming = math.atan2(y - 300, x - 200)
                         outgoing = math.atan2(300 - y, 200 + d - x)
                         angle = abs(math.degrees(math.remainder(outgoing - incoming, math.tau)))
-                        self.assertTrue(85 <= angle <= 145, (s, angle))
+                        angles.append(angle)
                         self.assertGreaterEqual(vc, 80, s)  # the turn is as quick as its own throw
                         hook_v.append(vc)
                     elif miss <= 14.5:
@@ -964,10 +965,12 @@ class PlanTest(unittest.TestCase):
                     else:
                         sharp_v.append(vc)
         total = len(hook_v) + len(micro_v) + len(sharp_v)
+        # A hook now leaves the way at a smaller angle, so it comes back more sharply.
+        self.assertTrue(85 <= min(angles) and max(angles) <= 170, (min(angles), max(angles)))
         self.assertTrue(0.14 <= total / 1800 <= 0.24)
-        self.assertTrue(0.57 <= len(hook_v) / total <= 0.73)
-        self.assertTrue(0.22 <= len(micro_v) / total <= 0.38)
-        self.assertTrue(0.015 <= len(sharp_v) / total <= 0.09)
+        self.assertTrue(0.14 <= len(hook_v) / total <= 0.27, len(hook_v) / total)
+        self.assertTrue(0.55 <= len(micro_v) / total <= 0.75, len(micro_v) / total)
+        self.assertTrue(0.08 <= len(sharp_v) / total <= 0.22, len(sharp_v) / total)
         for speeds in (hook_v, micro_v, sharp_v):
             self.assertTrue(300 <= statistics.median(speeds) <= 650)
 
@@ -1514,6 +1517,117 @@ class PlanTest(unittest.TestCase):
             ui.wait_until(lambda: clock[0] >= 3.0, settle=(0.1, 0.1))
         ui.read(2.0, 2.0)
         mouse.follow.assert_not_called()
+
+    def test_a_hook_takes_the_other_side_from_the_last_overshoot(self):
+        orig, legs_seen = hi._sample_legs, []
+
+        def spy(x0, y0, x1, y1, legs, *a, **kw):
+            legs_seen[:] = [list(leg) for leg in legs]
+            return orig(x0, y0, x1, y1, legs, *a, **kw)
+
+        hand, rng = object.__new__(hi.Hand), random.Random(3)
+        hand.rng, hand.strokes, hand.memory, hand.mouse_habits = rng, None, {}, hi.PLAIN
+        hand.speed, hand.check, hand.at = hi.SPEEDS["fast"], lambda: None, (200, 500)
+        last, hooks, repeats = None, 0, 0
+        with mock.patch.object(hi, "_sample_legs", spy):
+            for i in range(3000):
+                end = (900, 500) if i % 2 else (200, 900)
+                hand.at = (200, 500)
+                hand._move_plan(*end, 40)
+                if len(legs_seen) < 2:
+                    continue
+                dx, dy = end[0] - 200, end[1] - 500
+                far = math.hypot(dx, dy)
+                along = (legs_seen[0][2] * dx + legs_seen[0][3] * dy) / far
+                if along <= far + 1e-6:
+                    continue
+                side = (legs_seen[0][2] - dx * along / far, legs_seen[0][3] - dy * along / far)
+                if legs_seen[0][1] - legs_seen[1][0] >= 0.28 * legs_seen[0][1] and last:  # a hook
+                    hooks += 1
+                    repeats += side[0] * last[0] + side[1] * last[1] > 1e-6
+                last = side
+        self.assertGreater(hooks, 40)
+        self.assertEqual(repeats, 0)
+
+    def test_after_the_keys_a_small_touch_comes_before_the_move(self):
+        hand = object.__new__(hi.Hand)
+        hand.rng, hand.strokes, hand.at = random.Random(4), None, (300, 300)
+        waits, plans = [], []
+        hand.wait = lambda lo, hi_v=None: waits.append((lo, hi_v))
+        hand.follow = lambda plan, **kw: plans.append(plan)
+        for _ in range(100):
+            hand.on_keys = True
+            hand.touch(lambda plan: True)
+            self.assertFalse(hand.on_keys)
+        self.assertEqual(set(waits), {(0.15, 0.35)})
+        self.assertTrue(all(3 <= math.dist((300, 300), p[-1][1:]) <= 10 and 0.12 <= p[-1][0] <= 0.25 for p in plans))
+        # Where every nudge would change something, and without a check, the hand only pauses.
+        plans.clear()
+        hand.touch(lambda plan: False)
+        hand.touch()
+        self.assertEqual(plans, [])
+
+        # The page's calls nudge first, checked by same_place, and only after the keys.
+        mouse = mock.Mock(rng=random.Random(5), at=(610, 310), strokes=None, on_keys=True)
+        ui = record.Ui(mouse, None, mock.Mock(left=0, top=0), None)
+        for call, then in ((lambda: ui.move((600, 300)), "move"), (lambda: ui.click((600, 300, 120, 100)), "click"),
+                           (lambda: ui.drag((600, 300), (700, 300)), "drag")):
+            mouse.reset_mock()
+            call()
+            self.assertEqual([c[0] for c in mouse.mock_calls][:2], ["touch", then])
+            self.assertEqual(mouse.touch.call_args.args, (ui.same_place,))
+        mouse.on_keys = False
+        mouse.reset_mock()
+        ui.move((600, 300))
+        mouse.touch.assert_not_called()
+
+    def test_a_reposition_waits_for_the_last_shift_and_does_not_start_sticking(self):
+        clock = [0.0]
+        hand = mock.Mock(rng=random.Random(6), at=(600, 400), strokes=None, bounds=(0, 0, 1920, 1080), moved=0.0,
+                         speed={"mouse": 1.0}, mouse_habits=hi.PLAIN, on_keys=False)
+        hand.now.side_effect = lambda: clock[0]
+        hand.wait.side_effect = lambda lo, hi_v=None: clock.__setitem__(0, clock[0] + lo)
+        page = mock.Mock()
+        page.evaluate.return_value = True
+        ui = record.Ui(hand, page, SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
+        asked = []
+        ui._reposition = lambda *a, **kw: asked.append(clock[0])
+        ui._drift_free = 100.0
+        ui.read(2.0, 2.0)
+        with mock.patch.object(record.time, "perf_counter", lambda: clock[0]):
+            clock[0] = 0.0
+            ui.wait_until(lambda: clock[0] >= 2.0, settle=(0.1, 0.1))
+            self.assertEqual(asked, [])
+            clock[0], ui._drift_free = 0.0, 1.2  # cooled during the wait: asked then
+            ui.wait_until(lambda: clock[0] >= 2.0, settle=(0.1, 0.1))
+        self.assertEqual(len(asked), 1)
+        self.assertGreaterEqual(asked[0], 1.2)
+
+        for _ in range(200):
+            plan = ui._loose_plan((640, 420))
+            self.assertEqual(plan[0], (0.0, 600, 400))
+            self.assertGreaterEqual(math.dist((600, 400), plan[1][1:]), 1.5)
+            self.assertAlmostEqual(plan[1][0], 1 / 120)
+            self.assertEqual(plan[-1][1:], (640, 420))
+            self.assertTrue(all(b[0] > a[0] for a, b in zip(plan, plan[1:])))
+
+    def test_the_first_drift_of_a_read_has_no_fixed_time(self):
+        clock, starts = [0.0], []
+        hand = mock.Mock(rng=random.Random(8), at=(100, 100), strokes=None, on_keys=False)
+        hand.now.side_effect = lambda: clock[0]
+        hand.wait.side_effect = lambda lo, hi_v=None: clock.__setitem__(
+            0, clock[0] + (lo if hi_v is None else hand.rng.uniform(lo, hi_v)))
+        hand.follow.side_effect = lambda plan, **kw: starts.append(clock[0] - hand.moved)
+        page = mock.Mock()
+        page.evaluate.return_value = True
+        ui = record.Ui(hand, page, SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
+        first = []
+        for _ in range(1500):
+            clock[0], ui._drift_free, starts[:] = 0.0, None, []
+            hand.moved = -hand.rng.uniform(0.3, 0.7)
+            ui.read(2.0, 2.0, reposition=False)
+            first += starts[:1]
+        self.assertLess(statistics.mean(0.55 <= s < 0.65 for s in first), 0.3)
 
     def test_typing_plan_never_erases_what_was_right(self):
         def keys(text):

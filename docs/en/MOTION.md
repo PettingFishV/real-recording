@@ -6,7 +6,7 @@ Every move and every key is planned before it is played. The plan depends only o
 
 With `fast`, speed and direction vary slightly along the curve. Moves under 120 px take one stroke. Most longer moves also land directly. Occasional corrections begin while the pointer slows down. Drags are slower and straighter.
 
-On a single click inside a target at least 14 px across in both dimensions, there is a 26% chance of pressing during the last 1-2 px. Double clicks and exact coordinates settle first. A click aims a little short of the middle, on the side the pointer comes from, and a far or small target takes slightly longer. While reading a page the pointer may shift 1-3 px within one element, and now and then it moves 12-90 px to a bare spot, unhurried.
+On a single click inside a target at least 14 px across in both dimensions, there is a 15% chance of pressing during the last 1-2 px. Double clicks and exact coordinates settle first. After typing or a shortcut the hand first nudges the mouse 3-10 px where nothing changes under it. A click aims a little short of the middle, on the side the pointer comes from, and a far or small target takes slightly longer. While reading a page the pointer may shift 1-3 px within one element, and now and then it moves 12-90 px to a bare spot, unhurried.
 
 ## The speeds
 
