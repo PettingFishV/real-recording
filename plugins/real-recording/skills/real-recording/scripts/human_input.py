@@ -462,7 +462,8 @@ def edits(events, text):
 
 def set_pace(events, text, wpm, rng, habits=None):
     """Shorten the long pauses, then scale gaps and holds together until the text takes the time
-    `wpm` says. One factor for both keeps the word rhythm and the rollover. habits: a profile's typing part."""
+    `wpm` says, a little faster or slower each time. One factor for both keeps the word rhythm and the rollover.
+    The pauses around a correction do not follow that variation. habits: a profile's typing part."""
     mid = sorted(e["gap"] for e in events)[len(events) // 2]
     for e in events:
         if e["k"] in ("char", "back") and e["gap"] > 2 * mid:
@@ -475,16 +476,25 @@ def set_pace(events, text, wpm, rng, habits=None):
         for e in typed[1:]:
             if 0 < e["gap"] < mid:
                 e["gap"] = mid * (e["gap"] / mid) ** 1.6
-    if len(typed) == len(events) > 1:
+    paced = len(typed) == len(events) > 1
+    # Noticing a slip, erasing it, starting again.
+    fix = [b["k"] == "back" or a["k"] == "back" for a, b in zip([{"k": ""}, *events], events)]
+    tempo = 1.0
+    if paced:
+        tempo = _clip(rng.lognormvariate(0, 0.12), 0.78, 1.25)
         # Corrections count against the time of prose, and take extra time in a short value.
-        keys = len(text) if len(text) >= 20 else len(events)
-        want = (keys - 1) / 5 / (wpm * rng.uniform(0.97, 1.03)) * 60000
-        factor = want / sum(e["gap"] for e in events[1:])
+        prose = len(text) >= 20 or all(fix[1:])
+        keys = len(text) if len(text) >= 20 else len(events) if prose else 1 + fix[1:].count(False)
+        base = (keys - 1) / 5 / wpm * 60000
+        factor = base / sum(e["gap"] for e, f in zip(events[1:], fix[1:]) if prose or not f)
     else:
         factor = 72 / wpm  # one key, or with pastes: the usual factor for prose
-    for e in typed:
-        e["gap"] = max(24 if short else 48, e["gap"] * factor)
-        e["hold"] = max(32, e["hold"] * factor if not habits else
+    for e, f in zip(events, fix):
+        if e["k"] not in ("char", "back"):
+            continue
+        own = factor if f else factor / tempo
+        e["gap"] = max(24 if short else 48, e["gap"] * own)
+        e["hold"] = max(32, e["hold"] * own if not habits else
                         habits["hold"] * (e["hold"] / MODEL_HOLD) ** (habits["hold_spread"] / TYPED["hold_spread"]))
     _slips(events, rng)
     floors, prev_repeat = [], None
@@ -525,8 +535,16 @@ def set_pace(events, text, wpm, rng, habits=None):
             floor = b["gap"]
         floors.append(floor)
     # Pay for finger travel from gaps with room to spare, preserving the requested prose speed.
-    gaps = list(zip(events[1:], floors))
-    cost = sum(max(floor, e["gap"]) for e, floor in gaps) - want if len(typed) == len(events) > 1 else 0
+    gaps = [(e, floor) for e, floor, f in zip(events[1:], floors, fix[1:]) if not f]
+    cost = 0
+    if paced:
+        fixing = 0
+        for e, floor, f in zip(events[1:], floors, fix[1:]):
+            if f:
+                e["gap"] = max(floor, e["gap"])
+                fixing += e["gap"]
+        want = (max(0.5 * base, base - fixing) if prose else base) / tempo
+        cost = sum(max(floor, e["gap"]) for e, floor in gaps) - want
     spare = sum(max(0, e["gap"] - floor) for e, floor in gaps)
     share = min(1, cost / spare) if spare else 0
     for e, floor in gaps:
@@ -799,12 +817,16 @@ class Hand:
 
     def touch(self, allowed=None):
         """Back from the keys: the hand takes hold of the mouse, nudging it 3-10 px, before it moves off.
-        Three times in ten it only pauses. allowed(plan): whether the nudge may be made; without it there is none."""
+        Three times in ten it only pauses. With recorded strokes the nudge is a small shift once made by this hand.
+        allowed(plan): whether the nudge may be made; without it there is none."""
         self.on_keys = False
         self.wait(0.15, 0.35)
-        if not allowed or self.strokes or not self.at or self.rng.random() < 0.3:
+        if not allowed or not self.at or self.rng.random() < 0.3:
             return
         x, y = self.at
+        if self.strokes and self.bounds and (plan := self.strokes.fidget(self.rng, x, y, self.bounds, within=0.6, allowed=allowed)):
+            self.follow(plan, real=True)
+            return self._settle()
         for _ in range(8):
             far, turn, span = self.rng.uniform(3, 10), self.rng.uniform(0, math.tau), self.rng.uniform(0.12, 0.25)
             n = round(span * 120)
@@ -812,8 +834,11 @@ class Hand:
                     for i in range(n + 1)]
             if allowed(plan):
                 self.follow(plan)
-                # The hand closes on the mouse first; a throw right after the nudge would be one jerk.
-                return self.wait(_clip(self.rng.lognormvariate(math.log(0.14), 0.4), 0.06, 0.35))
+                return self._settle()
+
+    def _settle(self):
+        """The hand closes on the mouse first; a throw right after the nudge would be one jerk."""
+        self.wait(_clip(self.rng.lognormvariate(math.log(0.14), 0.4), 0.06, 0.35))
 
     def move(self, x, y, size=40, slow=1.0, care=1.0, loose=False):
         if self.on_keys:
@@ -1018,11 +1043,15 @@ class Hand:
         span = sum(e["gap"] for e in events[1:])
         self.note("type", chars=len(text), keys=len(events), fixes=n, ms=round(span),
                   wpm=round((len(text) - 1) / 5 / (span / 60000)) if span else 0)
+        # From the mouse to the keys the hand needs a moment, whatever was waited before.
+        moved, first = getattr(self, "moved", None), None
+        if not self.on_keys and moved is not None:
+            first = moved + _clip(self.rng.lognormvariate(math.log(0.42), 0.25), 0.30, 0.80)
         saved = None
         if any(e["k"] == "paste" for e in events):
             saved = _clipboard()
         try:
-            self._play(self._strokes(events), start_at=t_enter)
+            self._play(self._strokes(events), start_at=t_enter, not_before=first)
         finally:
             if saved is not None:
                 _clipboard(saved)
@@ -1074,7 +1103,8 @@ class Hand:
                     shift_up = None
         return sorted(acts, key=lambda a: a[0])
 
-    def _play(self, acts, start_at=None):
+    def _play(self, acts, start_at=None, not_before=None):
+        """not_before: the earliest time of the first key."""
         self.check()
         lead = acts[0][0] if acts else 0
         now = time.perf_counter()
@@ -1083,6 +1113,8 @@ class Hand:
             start = max(start_at, now - lead / 1000)
         else:
             start = now - min(0, lead) / 1000
+        if not_before is not None:
+            start = max(start, not_before - lead / 1000)
         for ms, act, arg in acts:
             due = start + ms / 1000
             while due - time.perf_counter() > 0.06:

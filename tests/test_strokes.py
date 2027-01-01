@@ -8,11 +8,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/real-recording/skills/real-recording/scripts"))
 import human_input as hi
 import qc
+import record
 import strokes
 
 LEFT, UP = 1, 2
@@ -35,8 +37,10 @@ def library(folder, clicks=260, **more):
         far, way = 60 * 20 ** rng.random(), rng.uniform(-math.pi, math.pi)
         click.append({"p": line(far * math.cos(way), far * math.sin(way), rng.randint(20, 70)), "dwell": 50, "hold": 80})
     free = [{"p": line(rng.uniform(25, 90), rng.uniform(-60, 60), 20)} for _ in range(60)]
+    micro = [{"p": line(far * math.cos(way), far * math.sin(way), 14)}
+             for far, way in ((rng.uniform(4, 13), rng.uniform(-math.pi, math.pi)) for _ in range(80))]
     path = Path(folder) / strokes.NAME
-    path.write_bytes(gzip.compress(json.dumps({"id": "test", "click": click, "free": free, "wheel": [[0, 20, 30], [400, 15]], "double": [70] * 12, **more}).encode()))
+    path.write_bytes(gzip.compress(json.dumps({"id": "test", "click": click, "free": free, "micro": micro, "wheel": [[0, 20, 30], [400, 15]], "double": [70] * 12, **more}).encode()))
     return path
 
 
@@ -85,6 +89,16 @@ class CutTest(unittest.TestCase):
         cut[-2] = (None, *cut[-2][1:])
         self.assertEqual(strokes.cut(cut)["click"], [])
 
+    def test_small_shifts_have_a_pool_of_their_own(self):
+        for far, pool in (2, None), (5, "micro"), (14, "micro"), (17, None), (40, "free"):
+            for rest in 400, 5000:
+                got = strokes.cut(self.rows(line(far, 0, 12, 0), press=False) + [(rest, 501 + far, 400, 1, 0, 0)])
+                self.assertEqual([k for k in ("click", "free", "micro") if got[k]], [pool] if pool else [], (far, rest))
+        # The last touch of a longer move is no resting hand, and aiming before a click is none either.
+        tail = self.rows(line(300, 0), press=False) + [(200 if i == 0 else 8, 801 + i, 400, 1, 0, 0) for i in range(8)]
+        self.assertEqual(strokes.cut(tail + [(400, 900, 400, 1, 0, 0)])["micro"], [])
+        self.assertEqual(strokes.cut(self.rows(line(8, 0, 12, 0)))["micro"], [])
+
     def test_double_click_and_wheel(self):
         rows = self.rows(line(300, 90)) + [(70, 800, 490, 1, LEFT, 0), (80, 800, 490, 1, UP, 0)]
         rows += [(gap, 800, 490, 1, 0x400, 120) for gap in (3500, 20, 25, 600, 18)]
@@ -124,6 +138,19 @@ class PlayTest(unittest.TestCase):
         for to in ((300, 90), (-300, 90), (0, -500)):
             out = strokes.fit(line(300, 90), (1, 1), *to)
             self.assertAlmostEqual(math.dist(out[-1][1:], to), 0)
+
+    def test_a_fidget_is_small_unless_asked_and_a_refused_one_stays(self):
+        rng, box = random.Random(3), (0, 0, 1920, 1080)
+        self.assertIsNone(self.own.fidget(rng, 500, 400, box, allowed=lambda plan: False))
+        self.assertEqual(self.own.used, set())
+        far = [math.dist((500, 400), self.own.fidget(rng, 500, 400, box)[-1][1:]) for _ in range(40)]
+        self.assertTrue(all(3 <= f <= 14 for f in far), far)
+        self.assertEqual(len(self.own.used), 40)
+        wide = self.own.fidget(rng, 500, 400, box, reach=(20, 60))
+        self.assertTrue(20 <= math.dist((500, 400), wide[-1][1:]) <= 60)
+        self.assertIsNone(self.own.fidget(rng, 500, 400, box, within=0.05))
+        old = strokes.Strokes(library(self.tmp.name, micro=[]))
+        self.assertIsNone(old.fidget(rng, 500, 400, box))  # never a longer one in its place
 
     def test_scroll_gives_every_notch(self):
         for n in (1, 4, -9):
@@ -169,6 +196,95 @@ class HandTest(unittest.TestCase):
             hand.move(500, 300)
             self.assertLess(math.dist(put[-1], (500, 300)), 1)  # whole pixels
             self.assertEqual(hand.log[-1].get("real", False), hand is mine)
+
+
+class RestTest(unittest.TestCase):
+    """What the pointer does between the strokes, with --speed me."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path, self.clock, self.plans = library(tmp.name), [0.0], []
+
+    def ui(self, seed, bare=False):
+        clock, plans = self.clock, self.plans
+        hand = SimpleNamespace(rng=random.Random(seed), at=(600, 400), bounds=(0, 0, 1920, 1080), moved=0.0, on_keys=False,
+                               strokes=strokes.Strokes(self.path), now=lambda: clock[0])
+        hand.wait = lambda lo, hi_v=None: clock.__setitem__(0, clock[0] + (lo if hi_v is None else hand.rng.uniform(lo, hi_v)))
+
+        def follow(plan, **how):
+            plans.append((clock[0], plan, how))
+            clock[0] += plan[-1][0]
+        hand.follow = follow
+        page = mock.Mock()
+        page.evaluate.side_effect = lambda js, arg: ("blank" if bare else "") if js == record.BLANK_JS else True
+        return record.Ui(hand, page, SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
+
+    def test_a_read_takes_its_time_and_shifts_now_and_then(self):
+        shifted, lengths = 0, []
+        for seed in range(400):
+            ui, start, n = self.ui(seed), self.clock[0], len(self.plans)
+            ui.read(0.65, 1.1)
+            took = self.clock[0] - start
+            self.assertTrue(0.65 <= took <= 1.1 + 1e-6, took)
+            for at, plan, how in self.plans[n:]:
+                shifted += 1
+                lengths.append(math.dist(plan[0][1:], plan[-1][1:]))
+                self.assertEqual(how, {"real": True})
+                self.assertGreaterEqual(self.clock[0] - at - plan[-1][0], 0.15 - 1e-6)  # lies still at the end
+        self.assertTrue(0.22 <= shifted / 400 <= 0.38, shifted)
+        self.assertTrue(all(3 <= f <= 14 for f in lengths))
+
+    def test_a_short_read_a_hover_and_a_still_one_do_not_shift(self):
+        for seed in range(150):
+            for how in dict(lo=0.18, hi=0.42), dict(lo=1, hi=2, reposition=False), dict(lo=1, hi=2, drift=False):
+                start = self.clock[0]
+                self.ui(seed).read(**how)
+                self.assertTrue(how["lo"] <= self.clock[0] - start <= how["hi"] + 1e-6)
+        ui = self.ui(1)
+        ui._drift_free = self.clock[0] + 999  # one has just been made
+        for _ in range(60):
+            ui.read(1, 2)
+        self.assertEqual(self.plans, [])
+
+    def test_a_change_of_grip_needs_bare_page_and_a_long_pause(self):
+        def far(bare, lo, hi_v):
+            self.plans.clear()
+            for seed in range(200):
+                self.ui(seed, bare).read(lo, hi_v)
+            return [math.dist(p[0][1:], p[-1][1:]) for _, p, _ in self.plans]
+
+        self.assertTrue(all(f <= 14 for f in far(False, 1.3, 2)))
+        self.assertTrue(all(f <= 14 for f in far(True, 0.7, 1.2)))
+        wide = far(True, 1.3, 2)
+        self.assertTrue(wide and all(20 <= f <= 60 for f in wide), wide)
+
+    def test_waiting_uses_small_shifts(self):
+        ui, end = self.ui(2), 6.0
+        with mock.patch.object(record.time, "perf_counter", lambda: self.clock[0]):
+            ui.wait_until(lambda: self.clock[0] >= end, timeout=10, settle=(0.1, 0.1))
+        self.assertTrue(self.plans)
+        self.assertTrue(all(math.dist(p[0][1:], p[-1][1:]) <= 14 for _, p, _ in self.plans))
+        gaps = [b[0] - a[0] - a[1][-1][0] for a, b in zip(self.plans, self.plans[1:])]
+        self.assertTrue(all(g >= 0.4 - 1e-6 for g in gaps), gaps)
+
+    def test_the_touch_after_the_keys_is_a_recorded_shift(self):
+        hand = hi.Hand(4, hi.ME, None, self.path)
+        plans, waits = [], []
+        hand.at, hand.bounds = (600, 400), (0, 0, 1920, 1080)
+        hand.wait, hand.follow = lambda lo, hi_v=None: waits.append((lo, hi_v)), lambda plan, **how: plans.append((plan, how))
+        for _ in range(60):
+            hand.on_keys = True
+            hand.touch(lambda plan: True)
+            self.assertFalse(hand.on_keys)
+        self.assertTrue(30 <= len(plans) <= 52, len(plans))  # three in ten only pause
+        self.assertTrue(all(how == {"real": True} and 3 <= math.dist(p[0][1:], p[-1][1:]) <= 14 for p, how in plans))
+        self.assertEqual(len(waits), 60 + len(plans))  # and the hand settles after each
+        # Without small strokes the planned nudge takes over.
+        hand.strokes.micro, plans[:] = [], []
+        for _ in range(60):
+            hand.touch(lambda plan: True)
+        self.assertTrue(plans and all(not how and 3 <= math.dist(p[0][1:], p[-1][1:]) <= 10 for p, how in plans))
 
 
 if __name__ == "__main__":

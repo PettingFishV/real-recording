@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `--speed me`: pauses last as long as the flow says, and the pointer shifts in about three of ten longer ones. The shifts are your own recorded ones of 3-14 px; 20-60 px only on bare page in pauses over 1.2 s. A hover and `drift=False` keep the pointer still. The strokes file is cut again once for this.
+- `--speed me`: after typing or a shortcut the hand nudges the mouse with a recorded small shift, or a planned one when there is none.
+- The first key comes at least 0.30-0.80 s, mostly about 0.42 s, after the pointer last moved.
+- Planned typing: each text has its own tempo, 0.78-1.25 times the set speed, which the pauses around a correction do not follow.
+- A resting pointer on the browser's own controls shifts at most 6 px and never into the tabs.
 - Flows can now call `ui.back_to_mouse()` after typing or using a keyboard shortcut.
 - Planned pointer: small shifts of a resting hand are 1-14 px, mostly about 3, as long as the room on the element allows, and take 0.06-0.45 s; they are no longer a few single-pixel steps.
 - Planned pointer: after the nudge that follows typing or a shortcut the pointer lies 0.06-0.35 s before it moves off, and three times in ten there is no nudge; a reposition gathers speed over two frames and lasts at least 0.14 s.

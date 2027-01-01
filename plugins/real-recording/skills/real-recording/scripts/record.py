@@ -150,6 +150,7 @@ def bring_up(hwnd, x, y):
 
 
 UNHURRIED = 1.8, 3.0  # times the duration of a move that has no target to hit
+TAB_STRIP = 41  # CSS px from the top of a maximised Chrome window to its toolbar
 DRIFT_MIDDLE, DRIFT_MOST = 3.0, 14.0  # px a resting hand shifts: median, longest
 
 # What answers the pointer: a move stays over one of these, and a rest is taken beside them.
@@ -271,12 +272,11 @@ class Ui:
                     if not cooled:  # only the shift of a page being rebuilt does not wait
                         plan, real = None if self.hand.strokes or not self._rebuilding() else self._reload_drift(), False
                     elif self.hand.strokes:
-                        plan = self.hand.bounds and self.hand.strokes.fidget(self.hand.rng, *self.hand.at, self.hand.bounds)
-                        real = True
+                        plan, real = self._own_shift(0.6)
                     else:
                         plan = self._pick_read_drift(0.45, anchor) or self._reload_drift()
                         real = False
-                    if plan and (not real or self.same_place(plan)):
+                    if plan:
                         self.hand.follow(plan, **({"real": True} if real else {}))
                         self._drifted()
                         next_drift = time.perf_counter() + self._drift_gap()
@@ -557,6 +557,27 @@ class Ui:
                 return plan
         return None
 
+    def _own_shift(self, budget, wide=False):
+        """(plan, whether it was recorded): a small shift once made by this user, done within budget s; a planned
+        one when none fits. wide: on bare page also a change of grip, 20-60 px."""
+        hand = self.hand
+        if not hand.at or not hand.bounds or not self.page:
+            return None, False
+        if wide and self._bare([(0, *hand.at)]):
+            plan = hand.strokes.fidget(hand.rng, *hand.at, hand.bounds, (20, 60), budget, self._bare)
+            if plan:
+                return plan, True
+        plan = hand.strokes.fidget(hand.rng, *hand.at, hand.bounds, within=budget, allowed=self.same_place)
+        return (plan, True) if plan else (self._pick_read_drift(min(budget, 0.45), hand.at), False)
+
+    def _bare(self, plan):
+        """Whether the way lies on bare page, asked every few points and at its end."""
+        try:
+            return all(self.page.evaluate(BLANK_JS, [self._page_point(x, y), HOSTS]) == "blank"
+                       for _, x, y in (*plan[:-1:6], plan[-1]))
+        except Exception:
+            return False
+
     def read(self, lo=0.8, hi=1.2, drift=True, reposition=True, toward=None):
         """Give the viewer time to read. A small shift must stay over the same element or outside the page.
         A longer pause may also move the pointer to a bare spot nearby, towards `toward` if given;
@@ -609,12 +630,15 @@ class Ui:
                     hand.follow(plan)
                     self._drifted()
             return hand.wait(max(0, end - hand.now()))
-        hand.wait(0.3, 0.6)
-        if hand.rng.random() < 0.5 and hand.at and hand.bounds and (plan := hand.strokes.fidget(hand.rng, *hand.at, hand.bounds)):
-            if self.same_place(plan):
-                hand.follow(plan, real=True)
-        if (left := end - hand.now()) > 0:
-            hand.wait(left)
+        # A hand that has just clicked mostly rests: a shift now and then, and only in a pause with room around it.
+        if drift and reposition and duration >= 0.65 and self._cooled() and hand.rng.random() < 0.3:
+            tail = hand.rng.uniform(0.15, 0.30)
+            plan, real = self._own_shift(end - hand.now() - tail - 0.08, wide=duration > 1.2)
+            if plan:
+                hand.wait(hand.rng.uniform(0.08, max(0.08, end - hand.now() - plan[-1][0] - tail)))
+                hand.follow(plan, **({"real": True} if real else {}))
+                self._drifted()
+        hand.wait(max(0, end - hand.now()))
 
     def _in_screen(self, x, y):
         bounds = getattr(self.hand, "bounds", None)
@@ -628,14 +652,21 @@ class Ui:
         return x >= 0 and y >= 0
 
     def same_place(self, plan):
-        """Whether the pointer stays over one element all the way, or entirely outside the page viewport."""
+        """Whether the pointer stays over one element all the way. Outside the page nobody can be asked: within
+        6 px, and not from the toolbar into the tabs."""
         if not self.page or not plan:
             return False
+        x0, y0 = plan[0][1:]
+        near = all(math.hypot(x - x0, y - y0) <= 6.0 + 1e-9 for _, x, y in plan)
+        if x0 < self.ox or y0 < self.oy:
+            tabs = self.area.top + TAB_STRIP * self.dpr
+            return (near and all((x < self.ox or y < self.oy) and self._in_screen(x, y) for _, x, y in plan)
+                    and (y0 < tabs or all(y >= tabs for _, _, y in plan)))
         spots = [self._page_point(x, y) for _, x, y in plan]
         try:
             return bool(self.page.evaluate(
                 "s => { const out = p => p[0] < 0 || p[1] < 0 || p[0] >= window.innerWidth || p[1] >= window.innerHeight; "
-                "if (s.every(out)) return true; "
+                "if (s.every(out)) return " + json.dumps(near) + "; "
                 "if (s.some(out)) return false; "
                 "const live = el => el?.closest?.('" + HOSTS + "'); "
                 "const raw = s.map(p => document.elementFromPoint(...p)), e = raw.map(el => live(el) || el); "
@@ -649,12 +680,7 @@ class Ui:
                 "&& getComputedStyle(el).cursor === getComputedStyle(raw[0]).cursor); }",
                 spots))
         except Exception:
-            x0, y0 = plan[0][1], plan[0][2]
-            if not all(self._in_screen(x, y) for _, x, y in plan):
-                return False
-            if all(math.hypot(x - x0, y - y0) <= 6.0 + 1e-9 for _, x, y in plan):
-                return True
-            return all(x < self.ox or y < self.oy for _, x, y in plan)
+            return near and all(self._in_screen(x, y) for _, x, y in plan)
 
 
 def load_flow(path):

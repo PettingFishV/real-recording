@@ -1056,7 +1056,7 @@ class PlanTest(unittest.TestCase):
             hand.check = hand.wait = lambda *a, **kw: None
             hand._strokes = lambda events: events
             hand.played = []
-            hand._play = lambda acts, start_at=None: hand.played.append(acts)
+            hand._play = lambda acts, **kw: hand.played.append(acts)
             return hand
 
         calls = []
@@ -1093,21 +1093,27 @@ class PlanTest(unittest.TestCase):
         ui.ox, ui.oy, ui.dpr = 0, 110, 1.0
 
         # Evaluate error (e.g. Execution context destroyed during reload) allows <= 6 px on-screen drifts
-        # and chrome drifts, while rejecting > 6 px in-page drifts and off-screen plans.
+        # and toolbar drifts, while rejecting > 6 px drifts, a way into the tabs and off-screen plans.
         page.evaluate.side_effect = RuntimeError("Execution context was destroyed")
         self.assertTrue(ui.same_place([(0, 200, 200), (0.2, 203, 204)]))
         self.assertTrue(ui.same_place([(0, 90, 50), (0.2, 92, 52)]))
-        self.assertTrue(ui.same_place([(0, 90, 50), (0.2, 99, 50)]))
+        self.assertFalse(ui.same_place([(0, 90, 50), (0.2, 99, 50)]))
+        self.assertFalse(ui.same_place([(0, 90, 43), (0.2, 90, 39)]))
+        self.assertTrue(ui.same_place([(0, 90, 30), (0.2, 90, 33)]))
+        self.assertFalse(ui.same_place([(0, 90, 108), (0.2, 90, 111)]))  # onto the page
         self.assertFalse(ui.same_place([(0, 200, 200), (0.2, 208, 200)]))
         self.assertFalse(ui.same_place([(0, -5, 50), (0.2, -3, 50)]))
         self.assertFalse(ui.same_place([(0, 1919, 200), (0.2, 1921, 200)]))
 
-        # Verify the actual JS expression sent to page.evaluate for chrome, page, and all-null points.
+        # The browser's own controls are judged here; the page is asked only about itself.
         captured = []
         page.evaluate.side_effect = lambda js, spots: captured.append((js, spots)) or True
         self.assertTrue(ui.same_place([(0, 90, 50), (0.2, 93, 52)]))
+        self.assertFalse(ui.same_place([(0, 90, 76), (0.2, 93, 45)]))
+        self.assertEqual(captured, [])
+        self.assertTrue(ui.same_place([(0, 90, 150), (0.2, 93, 152)]))
         js, spots = captured[-1]
-        self.assertEqual(spots, [[90.0, -60.0], [93.0, -58.0]])
+        self.assertEqual(spots, [[90.0, 40.0], [93.0, 42.0]])
         if shutil.which("node"):
             script = (
                 "const fn = " + js + ";\n"
@@ -1500,7 +1506,7 @@ class PlanTest(unittest.TestCase):
                 back_to_mouse()
                 self.assertFalse(hand.on_keys)
         hand.speed, hand.typing_habits = hi.SPEEDS["fast"], None
-        hand._play, hand._strokes = lambda acts, start_at=None: None, lambda events: []
+        hand._play, hand._strokes = lambda acts, **kw: None, lambda events: []
         with mock.patch.object(hi, "plan_typing", return_value=[dict(k="char", ch="a", gap=100, hold=60)]):
             hand.type("a")
         self.assertTrue(hand.on_keys)
@@ -1728,7 +1734,7 @@ class PlanTest(unittest.TestCase):
         hand.check = hand.wait = lambda *a, **kw: None
         moved = []
         hand.put = lambda x, y: moved.append((round(x), round(y))) or setattr(hand, "at", (round(x), round(y)))
-        hand._play = lambda acts, start_at=None: None
+        hand._play = lambda acts, **kw: None
         hand._strokes = lambda events: []
         fake_events = [dict(k="char", ch="a", gap=100, hold=60), dict(k="char", ch="b", gap=90, hold=60)]
         with mock.patch.object(hi, "plan_typing", return_value=fake_events), \
@@ -1805,20 +1811,20 @@ class PlanTest(unittest.TestCase):
         """Short phrases (< 15 chars) allow <60 ms cross-hand rolls and 150-260 ms word-boundary pauses."""
         text = "on target"
         cvs, lt60, ge150, wb_ge150, mins = [], 0, 0, 0, []
-        for seed in range(100):
+        for seed in range(400):
             rng = random.Random(seed)
             events = [dict(k="char", ch=c, gap=rng.uniform(55, 195), hold=70) for c in text]
-            paced = hi.set_pace(events, text, 95, random.Random(seed))
+            paced = hi.set_pace(events, text, 95, random.Random(seed + 1000))  # its own draws: the tempo is the first
             gaps = [e["gap"] for e in paced[1:]]
             cvs.append(statistics.pstdev(gaps) / statistics.mean(gaps))
             lt60 += any(g < 60 for g in gaps)
             ge150 += any(g >= 150 for g in gaps)
             wb_ge150 += paced[3]["gap"] >= 150  # ' ' -> 't'
             mins.append(min(gaps))
-        self.assertGreaterEqual(statistics.median(cvs), 0.35)
-        self.assertGreaterEqual(lt60 / 100, 0.25)
-        self.assertGreaterEqual(ge150 / 100, 0.95)
-        self.assertGreaterEqual(wb_ge150 / 100, 0.95)
+        self.assertGreaterEqual(statistics.median(cvs), 0.34)
+        self.assertGreaterEqual(lt60 / 400, 0.14)
+        self.assertGreaterEqual(ge150 / 400, 0.95)
+        self.assertGreaterEqual(wb_ge150 / 400, 0.95)
         self.assertLess(min(mins), 48)
         if shutil.which("node"):
             n_cvs, n_lt60, n_ge150 = [], 0, 0
@@ -1832,6 +1838,59 @@ class PlanTest(unittest.TestCase):
             self.assertGreaterEqual(statistics.mean(c >= 0.22 for c in n_cvs), 0.95)
             self.assertGreaterEqual(n_lt60 / 40, 0.15)  # keys of two hands keep 42 ms or more apart
             self.assertGreaterEqual(n_ge150 / 40, 0.95)
+
+    def test_every_text_has_its_own_tempo_and_a_correction_takes_extra_time(self):
+        def speed(events):
+            return (len(events) - 1) / 5 / (sum(e["gap"] for e in events[1:]) / 60000)
+
+        plain, fixed, pauses = [], [], []
+        for seed in range(600):
+            rng = random.Random(seed)
+            keys = [dict(k="char", ch=c, gap=rng.uniform(70, 180), hold=70) for c in "on target"]
+            slip = [dict(k="char", ch="y", gap=110, hold=70), dict(k="back", gap=260, hold=70)]
+            plain.append(speed(hi.set_pace([dict(e) for e in keys], "on target", 95, random.Random(seed))))
+            events = hi.set_pace([dict(e) for e in keys[:5]] + slip + [dict(e) for e in keys[5:]], "on target", 95, random.Random(seed))
+            fixed.append(speed(events))
+            pauses.append(events[6]["gap"])
+        ninths = statistics.quantiles(plain, n=10)
+        self.assertTrue(92 <= statistics.median(plain) <= 98, statistics.median(plain))
+        self.assertTrue(ninths[0] < 86 and ninths[-1] > 106, ninths)
+        self.assertTrue(95 * 0.74 <= min(plain) and max(plain) <= 95 * 1.26, (min(plain), max(plain)))
+        self.assertLess(statistics.median(fixed), statistics.median(plain) - 3)
+        # The pause before erasing does not follow the tempo.
+        self.assertLess(abs(statistics.correlation(pauses, plain)), 0.2)
+
+    def test_the_first_key_waits_for_the_hand_to_come_over(self):
+        hand = object.__new__(hi.Hand)
+        hand.rng, hand.log, hand.t0, hand.at = random.Random(5), [], 0, None
+        hand.speed, hand.typing_habits, hand.strokes = hi.SPEEDS["fast"], None, None
+        clock, first = [0.0], []
+        hand.down, hand.check, hand.wait = {}, lambda: None, lambda *a: None
+        hand._key = lambda vk, up=False: None if up else first.append(clock[0])
+        hand._strokes = lambda events: [(events[0]["gap"], "down", 65), (events[0]["gap"] + 50, "up", 65)]
+        with mock.patch.object(hi, "plan_typing", return_value=[dict(k="char", ch="a", gap=150, hold=50)]), \
+                mock.patch.object(hi.time, "perf_counter", lambda: clock[0]), \
+                mock.patch.object(hi.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)), \
+                mock.patch.object(hi, "_sleep_until", lambda t: clock.__setitem__(0, max(clock[0], t))):
+            waits = []
+            for _ in range(300):
+                clock[0] += 5
+                hand.moved, hand.on_keys = clock[0], False
+                clock[0] += 0.05
+                first.clear()
+                hand.type("a")
+                waits.append(first[0] - hand.moved)
+            self.assertTrue(0.30 - 1e-6 <= min(waits) and max(waits) <= 0.80 + 1e-6, (min(waits), max(waits)))
+            self.assertTrue(0.39 <= statistics.median(waits) <= 0.45)
+            # Hands that lie on the keys, and a pointer at rest for long, add nothing.
+            for hand.on_keys, rest in (True, 0.05), (False, 3.0):
+                clock[0] += 5
+                hand.moved = clock[0]
+                clock[0] += rest
+                now = clock[0]
+                first.clear()
+                hand.type("a")
+                self.assertLessEqual(first[0] - now, 0.15 + 1e-6)
 
     def test_presets_are_the_accepted_ones(self):
         self.assertEqual(hi.SPEEDS, {"fast": {"wpm": 95, "mouse": 1.0}})

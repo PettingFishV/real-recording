@@ -21,18 +21,27 @@ LEFT_DOWN, LEFT_UP = 1, 2
 ENOUGH = 200          # clicks from which a take of one minute does not repeat a stroke
 POOL = 12             # the closest strokes, of which one is drawn
 LENGTH, ANGLE = 0.12, 0.35  # log of the length ratio, and rad, that count as equally far off
+MICRO = 3, 14         # px a resting hand shifts
 FLIPS = (1, 1), (1, -1), (-1, 1), (-1, -1)
 
 
 # --- cutting the log ----------------------------------------------------------------------------
 
-def _stroke(track):
+def _micro(track):
+    """A small shift with rests on both sides, or None. Whole pixels make a short way look longer than it is."""
+    if any(b[0] - a[0] >= REST for a, b in zip(track, track[1:])):
+        return None  # the last touch of a longer move
+    pts = _stroke(track, MICRO[0], 1.5, 3)
+    return pts if pts and math.hypot(*pts[-1][1:]) <= MICRO[1] else None
+
+
+def _stroke(track, least=20, bent=1.35, samples=4):
     """[[ms, dx, dy], ...] from the last rest on; None for a search or a change of mind."""
     i = len(track) - 1
     while i > 0 and track[i][0] - track[i - 1][0] < REST:
         i -= 1
     track = track[i:]
-    if len(track) < 4:
+    if len(track) < samples:
         return None
     t0, x0, y0 = track[0]
     pts = [[0, 0, 0]]
@@ -43,17 +52,23 @@ def _stroke(track):
             pts.pop()  # imported logs can hold several samples in one ms
         pts.append([b[0] - t0, b[1] - x0, b[2] - y0])
     far, way = math.hypot(*pts[-1][1:]), sum(math.dist(a[1:], b[1:]) for a, b in zip(pts, pts[1:]))
-    return pts if pts[0][0] == 0 and far >= 20 and way < 1.35 * far and pts[-1][0] < 2000 else None
+    return pts if pts[0][0] == 0 and far >= least and way < bent * far and pts[-1][0] < 2000 else None
 
 
 def cut(rows):
     """Strokes of one segment. rows: (gap ms or None, x, y, device, button flags, wheel), as learn_log.rows gives."""
-    got = {"click": [], "free": [], "wheel": [], "double": []}
+    got = {"click": [], "free": [], "micro": [], "wheel": [], "double": []}
+
+    def rested(track):  # no click came of it
+        for kind, pts in ("free", _stroke(track)), ("micro", _micro(track)):
+            if pts:
+                got[kind].append({"p": pts})
+
     t, track, down, up, dev0, wheel = 0, [], None, None, None, None
     for gap, x, y, dev, buttons, notch in rows:
         t += gap or 0
-        if gap and gap > 2000 and track and not down and (pts := _stroke(track)):
-            got["free"].append({"p": pts})  # moved, then rested long
+        if gap and gap > 2000 and track and not down:
+            rested(track)
         if gap is None or gap > 2000 or dev != dev0:
             track, down, up, wheel, dev0 = [], None, None, None, dev
         if notch:
@@ -79,8 +94,7 @@ def cut(rows):
                 up = None  # a drag
             track, down = [], None
         if track and (x, y) != track[-1][1:] and t - track[-1][0] >= 300:
-            if pts := _stroke(track):
-                got["free"].append({"p": pts})
+            rested(track)
             track = []
         if not down and (not track or (x, y) != track[-1][1:]):
             track.append((t, x, y))
@@ -100,13 +114,13 @@ def build(home, out=None):
     if not paths:
         return None
     out = Path(out or home / NAME)
-    ident = hashlib.sha256(("2 " + " ".join(p.name for p in paths)).encode()).hexdigest()[:12]
+    ident = hashlib.sha256(("3 " + " ".join(p.name for p in paths)).encode()).hexdigest()[:12]
     try:
         if json.loads(gzip.decompress(out.read_bytes()))["id"] == ident:
             return out
     except (OSError, ValueError, KeyError, EOFError):
         pass
-    all_ = {"click": [], "free": [], "wheel": [], "double": []}
+    all_ = {"click": [], "free": [], "micro": [], "wheel": [], "double": []}
     for p in paths:
         for kind, found in cut(ml.rows(ml.read_text(p))).items():
             all_[kind] += found
@@ -156,8 +170,9 @@ class Strokes:
         self.id, self.click, self.free, self.wheel, self.double = (got[k] for k in ("id", "click", "free", "wheel", "double"))
         if len(self.click) < ENOUGH:
             raise RuntimeError(f"only {len(self.click)} recorded clicks, {ENOUGH} are needed")
+        self.micro = got.get("micro", [])  # none in a file cut before version 3
         self.used = set()
-        for s in (*self.click, *self.free):
+        for s in (*self.click, *self.free, *self.micro):
             s["far"], s["to"] = math.hypot(*s["p"][-1][1:]), s["p"][-1][1:]
 
     def move(self, rng, x0, y0, x1, y1, bounds=None, loose=False):
@@ -183,12 +198,14 @@ class Strokes:
                 return plan, s
         return None
 
-    def fidget(self, rng, x0, y0, bounds, reach=(20, 130)):
-        """A small move without a purpose, as recorded, or None."""
-        small = [s for s in self.free if reach[0] <= s["far"] <= reach[1] and id(s) not in self.used]
-        for s in rng.sample(small, min(6, len(small))):
+    def fidget(self, rng, x0, y0, bounds, reach=MICRO, within=None, allowed=None):
+        """A small move without a purpose, as recorded, or None. within: the longest it may take, in s.
+        allowed(plan): whether it may be made here; a refused one stays for another place."""
+        small = [s for s in (self.micro if reach[1] <= MICRO[1] else self.free) if reach[0] <= s["far"] <= reach[1]
+                 and id(s) not in self.used and (within is None or s["p"][-1][0] <= within * 1000)]
+        for s in rng.sample(small, min(8, len(small))):
             plan = [(t / 1000, x0 + x, y0 + y) for t, x, y in s["p"]]
-            if all(bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3] for _, x, y in plan):
+            if all(bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3] for _, x, y in plan) and (not allowed or allowed(plan)):
                 self.used.add(id(s))
                 return plan
         return None
