@@ -32,7 +32,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "cd6392ce12109097")
+        self.assertEqual(digest(motion(7)), "eab659d549f77071")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -367,11 +367,11 @@ class PlanTest(unittest.TestCase):
                                 ov_bimodal += 1
                                 break
                 per_dist[dist] = d_ov5 / 200
-        self.assertGreater(ov_total, 240)
+        self.assertTrue(0.15 <= ov_total / 800 <= 0.25)
         self.assertGreaterEqual(ov_surv5 / ov_total, 0.90)
-        self.assertTrue(0.32 <= all_ov5 / 800 <= 0.52)
-        self.assertGreater((per_dist[900] + per_dist[1150]) / 2, per_dist[400] + 0.12)
-        self.assertGreater(max_ov, 30.0)
+        self.assertTrue(0.14 <= all_ov5 / 800 <= 0.25)
+        self.assertGreater((per_dist[900] + per_dist[1150]) / 2, per_dist[400] + 0.06)
+        self.assertTrue(20 <= max_ov <= 36)
         self.assertEqual(ov_z2, 0)
         self.assertEqual(ov_bimodal, 0)
 
@@ -405,13 +405,14 @@ class PlanTest(unittest.TestCase):
         self.assertLessEqual(statistics.median(peaks), 5000)
 
     def test_long_move_minimum_arc(self):
-        """Long non-drag, non-loose moves keep a natural minimum sideways arc; short/loose/drag stay exempt."""
+        """Long aimed moves mix near-straight throws with wider arcs."""
         for dist in (300, 650, 930):
             rng = random.Random(42)
             devs = [max(abs(y - 300) for _, _, y in hi.plan_move(rng, 200, 300, 200 + dist, 300, size=40, scale=0.78))
                     for _ in range(300)]
-            self.assertGreaterEqual(min(devs) / dist, 0.013)
-            self.assertGreaterEqual(sorted(devs)[int(0.05 * len(devs))] / dist, 0.019)
+            self.assertTrue(0.006 <= min(devs) / dist <= 0.014)
+            self.assertTrue(0.010 <= sorted(devs)[15] / dist <= 0.022)
+            self.assertTrue(0.03 <= statistics.median(devs) / dist <= 0.075)
         # Short moves, loose moves, and drags (care > 1) can still draw near-straight paths.
         for kwargs in (dict(x1=380), dict(x1=1100, loose=True), dict(x1=1100, care=5)):
             x1 = kwargs.pop("x1")
@@ -527,7 +528,7 @@ class PlanTest(unittest.TestCase):
             steps = [math.dist(a, b) for a, b in zip(points, points[1:])]
             residual = [steps[i] - statistics.mean(steps[i - 2:i + 3]) for i in range(2, len(steps) - 2)]
             correlations.append(statistics.correlation(residual[:-1], residual[1:]))
-        self.assertTrue(120 <= past <= 260)
+        self.assertTrue(0.08 <= past / 600 <= 0.18)
         self.assertTrue(45 <= crossed <= 300)
         self.assertGreater(statistics.median(correlations), 0)
         seed = next(s for s in range(200) if max(x for _, x, y in hi.plan_move(random.Random(s), 0, 100, 500, 100)) > 505)
@@ -655,20 +656,27 @@ class PlanTest(unittest.TestCase):
             ui.read(0.35, 0.35)
         self.assertGreater(len(drifts), 60)
 
-        # 0.60 s pauses: drift near 72% rate with random tail down to 0.06 s (breaks old 0.22 s wall).
+        # Long pauses get a higher drift chance after a still read.
         drifts.clear()
         margins = []
+        after_still, after_motion = [], []
+        previous = None
         for _ in range(400):
             clock[0] = 0.0
             hand.at = (20, 30)
             before = len(drifts)
             ui.read(0.60, 0.60)
+            if previous is not None:
+                (after_motion if previous else after_still).append(len(drifts) > before)
+            previous = len(drifts) > before
             if len(drifts) > before:
                 start_t, end_t, plan = drifts[-1]
                 self.assertGreaterEqual(start_t, 0.04 - 1e-9)
                 margins.append(clock[0] - end_t)
                 self.assertLessEqual(math.dist(plan[-1][1:], (20, 30)), 6.0 + 1e-9)
-        self.assertTrue(245 <= len(drifts) <= 325)
+        self.assertGreater(len(after_still), 50)
+        self.assertTrue(0.88 <= statistics.mean(after_still) < 1.0)
+        self.assertTrue(0.63 <= statistics.mean(after_motion) <= 0.81)
         self.assertGreaterEqual(min(margins), 0.06 - 1e-6)
         self.assertLess(min(margins), 0.14)
         self.assertGreater(statistics.mean(m < 0.22 for m in margins), 0.20)
@@ -717,29 +725,41 @@ class PlanTest(unittest.TestCase):
         hand.follow.assert_not_called()
 
     def test_drift_plan_mixed_modes_and_straightness(self):
-        """_drift_plan mixes ~50% slow tremor (0.3-0.7 straightness, 1-2 px, 0.07-0.18 s) and ~50% smooth (2-3 px, 0.03-0.06 s, 3-6 px)."""
+        """Classify the sampled path by geometry, independently of the chosen style."""
         hand = mock.Mock(rng=random.Random(31), at=(500, 400), strokes=None)
         ui = record.Ui(hand, mock.Mock(), SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
-        n_tremor = n_smooth = 0
-        for _ in range(400):
-            plan = ui._drift_plan(4, 36, anchor=(500, 400), max_radius=6)
+        n_tremor = n_smooth = n_jump = n_return = n_linear = 0
+        for _ in range(2000):
+            plan = ui._drift_plan(1, 36, anchor=(500, 400), max_radius=6)
             self.assertIsNotNone(plan)
             dts = [plan[i][0] - plan[i - 1][0] for i in range(1, len(plan))]
             steps = [math.hypot(plan[i][1] - plan[i - 1][1], plan[i][2] - plan[i - 1][2]) for i in range(1, len(plan))]
             net = math.hypot(plan[-1][1] - 500, plan[-1][2] - 400)
             straight = net / sum(steps)
-            if min(dts) >= 0.07 - 1e-9:
+            n_linear += straight >= 0.80
+            if len(steps) == 1 or steps == [2, 1] and net == 1:
+                n_jump += len(steps) == 1
+                n_return += len(steps) == 2
+                self.assertTrue(1 <= net <= 2)
+                self.assertTrue(0.04 <= plan[-1][0] <= 0.14)
+            elif max(steps) <= 2 and straight <= 0.70:
                 n_tremor += 1
-                self.assertTrue(all(0.07 <= dt <= 0.18 for dt in dts))
+                self.assertTrue(2 <= len(steps) <= 4)
+                self.assertTrue(0.12 - 1e-9 <= plan[-1][0] <= 0.36 + 1e-9)
+                self.assertTrue(all(0.05 - 1e-9 <= dt <= 0.12 + 1e-9 for dt in dts))
                 self.assertTrue(all(1.0 - 1e-9 <= s <= 2.0 + 1e-9 for s in steps))
                 self.assertTrue(0.30 <= straight <= 0.70)
             else:
                 n_smooth += 1
-                self.assertTrue(all(0.03 <= dt <= 0.06 for dt in dts))
+                self.assertTrue(0.024 <= dts[0] <= 0.043)
+                self.assertTrue(all(0.045 <= dt <= 0.078 for dt in dts[1:]))
                 self.assertTrue(all(2.0 - 1e-9 <= s <= 3.0 + 1e-9 for s in steps))
                 self.assertTrue(3.0 - 1e-9 <= net <= 6.0 + 1e-9)
-        self.assertTrue(0.40 <= n_tremor / 400 <= 0.60)
-        self.assertEqual(n_tremor + n_smooth, 400)
+        self.assertTrue(0.55 <= n_tremor / 2000 <= 0.65)
+        self.assertTrue(0.19 <= n_smooth / 2000 <= 0.29)
+        self.assertTrue(0.12 <= (n_jump + n_return) / 2000 <= 0.20)
+        self.assertGreater(min(n_jump, n_return), 30)
+        self.assertTrue(0.25 <= n_linear / 2000 <= 0.35)
 
     def test_post_click_relaxation_drift(self):
         """Ui.click performs a 1-2 px post-click drift (~25%, 0.08-0.18 s) when same_place passes and skips when it fails."""
@@ -844,8 +864,8 @@ class PlanTest(unittest.TestCase):
         self.assertNotEqual(hand.move.call_args.args[:2], (711, 363))
 
     def test_overshoot_rate_and_pullback_frames(self):
-        """Long moves overshoot ~30-50% of the time with 6-10 frame pullbacks at 60 fps."""
-        for scale, lo_f, hi_f in ((0.78, 5.5, 9.5), (1.0, 6.5, 10.5)):
+        """Pullbacks take about 80-120 ms before scaling, sampled at 60 fps."""
+        for scale, lo_f, hi_f in ((0.78, 3.5, 6), (1.0, 4.5, 7.5)):
             rng = random.Random(99)
             ov5 = 0
             pframes = []
@@ -871,11 +891,11 @@ class PlanTest(unittest.TestCase):
                     while last_i > pk_i and s60[last_i] == s60[last_i - 1]:
                         last_i -= 1
                     pframes.append(last_i - pk_i)
-            self.assertTrue(0.30 <= ov5 / 500 <= 0.52)
+            self.assertTrue(0.12 <= ov5 / 500 <= 0.23)
             self.assertTrue(lo_f <= statistics.median(pframes) <= hi_f)
 
     def test_overshoot_three_shapes_apex_speed_and_short_skew(self):
-        """Overshoots mix ~45% curved hook (high apex speed), ~35% micro, and ~20% sharp; short moves sample asymmetric skew."""
+        """Overshoots mix 65% hooks, 30% micro and 5% sharp turns with a moving apex."""
         orig_sample = hi._sample_legs
         meta = {}
 
@@ -886,7 +906,7 @@ class PlanTest(unittest.TestCase):
         hook_v, micro_v, sharp_v = [], [], []
         rng_d = random.Random(707)
         with mock.patch.object(hi, "_sample_legs", spy):
-            for s in range(600):
+            for s in range(1800):
                 d = rng_d.uniform(300, 1100)
                 pts = hi.plan_move(random.Random(1000 + s), 200, 300, 200 + d, 300, size=40, scale=0.78, bounds=(0, 0, 1920, 1080))
                 legs = meta["legs"]
@@ -901,19 +921,27 @@ class PlanTest(unittest.TestCase):
                     if 0 < p_pk < len(pts) - 1:
                         dt_c = pts[p_pk + 1][0] - pts[p_pk - 1][0]
                         vc = math.hypot(pts[p_pk + 1][1] - pts[p_pk - 1][1], pts[p_pk + 1][2] - pts[p_pk - 1][2]) / max(dt_c, 1e-9)
-                    if overlap >= 0.135 and ang >= 0.44:
+                    if ang >= 0.75:
+                        self.assertTrue(0.28 <= overlap <= 0.42)
+                        self.assertTrue(0.080 <= (pts[-1][0] - dur0) / 0.78 <= 0.120)
+                        _, x, y = pts[p_pk]
+                        incoming = math.atan2(y - 300, x - 200)
+                        outgoing = math.atan2(300 - y, 200 + d - x)
+                        angle = abs(math.degrees(math.remainder(outgoing - incoming, math.tau)))
+                        self.assertTrue(85 <= angle <= 145, (s, angle))
+                        self.assertGreaterEqual(vc, 250, s)
                         hook_v.append(vc)
                     elif miss <= 14.5:
                         micro_v.append(vc)
                     else:
                         sharp_v.append(vc)
         total = len(hook_v) + len(micro_v) + len(sharp_v)
-        self.assertGreater(total, 200)
-        self.assertTrue(0.36 <= len(hook_v) / total <= 0.55)
-        self.assertTrue(0.25 <= len(micro_v) / total <= 0.45)
-        self.assertTrue(0.12 <= len(sharp_v) / total <= 0.30)
-        self.assertTrue(240 <= statistics.median(hook_v) <= 900)
-        self.assertLess(statistics.median(sharp_v), 120)
+        self.assertTrue(0.14 <= total / 1800 <= 0.24)
+        self.assertTrue(0.57 <= len(hook_v) / total <= 0.73)
+        self.assertTrue(0.22 <= len(micro_v) / total <= 0.38)
+        self.assertTrue(0.015 <= len(sharp_v) / total <= 0.09)
+        for speeds in (hook_v, micro_v, sharp_v):
+            self.assertTrue(300 <= statistics.median(speeds) <= 600)
 
         # Short moves (< 120 px) sample skew in [0.76, 0.94] so peaks are not stuck at 0.50.
         skews = []
@@ -1057,6 +1085,7 @@ class PlanTest(unittest.TestCase):
                 "const fn = " + js + ";\n"
                 "global.window = { innerWidth: 1200, innerHeight: 800 };\n"
                 "const elA = { id: 'a' }, elB = { id: 'b' };\n"
+                "const child = host => ({ closest: s => s.split(',').includes('button') ? host : null });\n"
                 "global.document = { elementFromPoint: (x, y) => (x < 0 || y < 0 || x >= 1200 || y >= 800) ? null : (x < 500 ? elA : (x < 900 ? elB : null)) };\n"
                 "const out = {\n"
                 "  chrome: fn([[90, -60], [93, -58]]),\n"
@@ -1065,11 +1094,15 @@ class PlanTest(unittest.TestCase):
                 "  diff: fn([[499, 100], [501, 100]]),\n"
                 "  all_null: fn([[950, 100], [954, 102]]),\n"
                 "};\n"
+                "document.elementFromPoint = x => child(x < 500 ? elA : elB);\n"
+                "out.siblings = fn([[480, 100], [483, 101]]);\n"
+                "out.hosts = fn([[499, 100], [501, 100]]);\n"
                 "console.log(JSON.stringify(out));\n"
             )
             r = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
             res = json.loads(r.stdout)
-            self.assertEqual(res, {"chrome": True, "cross": False, "same": True, "diff": False, "all_null": True})
+            self.assertEqual(res, {"chrome": True, "cross": False, "same": True, "diff": False,
+                                   "all_null": True, "siblings": True, "hosts": False})
 
     def test_wait_until_drifts_only_after_threshold_and_skips_errors(self):
         clock = [0.0]
