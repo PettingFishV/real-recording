@@ -32,7 +32,7 @@ The app is started afresh for the dry run and for every take. State outside the 
 | `ui.hand.hotkey("ctrl", "s")` | key chord, modifiers down first and up last |
 | `ui.widget(name, role, nth=0)` | a control of a Linux program by accessible name and role, usable as a target; `.text()`, `.checked()`, `.count()` read it. A program without an accessibility tree: `(x, y, w, h)` in window px |
 
-A condition in `wait_until` only reads state. The dry run plays about 12 times faster than a person, so wait for the app with `wait_until`, never by the length of a `read`.
+A condition in `wait_until` only reads state. After a reload, wait for the page's `load` event (count them with `page.on("load", ...)`): content that vanishes and comes back can be missed. The dry run plays about 12 times faster than a person, so wait for the app with `wait_until`, never by the length of a `read`.
 
 ## Text
 

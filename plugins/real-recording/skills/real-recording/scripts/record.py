@@ -304,8 +304,9 @@ class Ui:
         return [(x - self.ox) / self.dpr, (y - self.oy) / self.dpr]
 
     def _covered(self, x, y):
-        """Whether a visible tooltip lies over the screen point."""
-        if not self.page:
+        """Whether a visible tooltip lies over the screen point. Never for the browser's own controls,
+        left of or above the page."""
+        if not self.page or x < self.ox or y < self.oy:
             return False
         try:
             return self.page.evaluate(COVERED_JS, self._page_point(x, y)) == "covered"

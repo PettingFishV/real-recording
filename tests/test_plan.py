@@ -1188,6 +1188,12 @@ class PlanTest(unittest.TestCase):
         shown[0], clock[0] = 10 ** 6, 0.0
         ui.click((600, 250, 80, 30))
         self.assertTrue(1.5 <= clock[0] <= 1.6)
+        # The reload button is above the page: no tooltip check, no detour.
+        ui.oy, clock[0] = 108.75, 0.0
+        hand.reset_mock()
+        ui.click((81, -38, 27, 27))
+        self.assertEqual([c[0] for c in hand.method_calls if c[0] in ("follow", "click")], ["click"])
+        self.assertEqual(clock[0], 0.0)
 
     def test_reaim_moves_a_pointer_that_rests_off_middle(self):
         hand = mock.Mock(rng=random.Random(6), at=(610, 310), strokes=None)
