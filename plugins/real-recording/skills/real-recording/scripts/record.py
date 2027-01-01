@@ -245,13 +245,20 @@ class Ui:
     def click(self, target, times=1, text=False):
         bx, by, bw, bh = self.box(target)
         x, y, size = self._aim_box(bx, by, bw, bh, text=text)
-        glide = hasattr(target, "bounding_box") or len(target) == 4
+        glide = not text and (hasattr(target, "bounding_box") or len(target) == 4)
         at = self.hand.at
         if (not text and isinstance(at, (tuple, list)) and len(at) == 2 and bw > 0 and bh > 0
                 and bx + 2 <= at[0] <= bx + bw - 2
                 and by + 2 <= at[1] <= by + bh - 2):
             x, y = at[0], at[1]
         self.hand.click(x, y, size, times=times, glide=glide)
+        at = self.hand.at
+        if (not self.hand.strokes and self.page
+                and isinstance(at, (tuple, list)) and len(at) == 2
+                and self.hand.rng.random() < 0.25):
+            plan = self._drift_plan(1, 4, anchor=at, max_radius=2, style="small")
+            if plan and self.same_place(plan):
+                self.hand.follow(plan)
 
     def drag(self, start, end, keys=()):
         (x0, y0, size), (x1, y1, _) = self.aim(start), self.aim(end)
@@ -270,41 +277,71 @@ class Ui:
     def scroll(self, notches):
         self.hand.scroll(notches)
 
-    def _drift_plan(self, lo_sq=1, hi_sq=25, anchor=None, max_radius=6):
-        """Short 2-5 step continuous-angle drift without 180-deg fold-backs or repeated 45-deg grid pairs."""
+    def _drift_plan(self, lo_sq=1, hi_sq=25, anchor=None, max_radius=6, style=None):
+        """Mixed micro-drift: slow meandering tremor (1-2 px, 0.07-0.18 s, straightness 0.3-0.7)
+        or smooth shift (2-3 px, 0.03-0.06 s, 3-6 px), without 180-deg fold-backs."""
         hand = self.hand
         rng = hand.rng
         x, y = hand.at
         r2 = max_radius * max_radius
-        wide = hi_sq > 25
+        if style is None:
+            mode = "small" if hi_sq <= 4 else ("tremor" if rng.random() < 0.5 else "smooth")
+        else:
+            mode = style
+        eff_lo = max(lo_sq, 9) if mode == "smooth" and hi_sq >= 9 else lo_sq
+        eff_hi = min(hi_sq, 36) if mode == "smooth" and hi_sq >= 9 else hi_sq
 
         def within(px, py):
             return anchor is None or (px - anchor[0]) ** 2 + (py - anchor[1]) ** 2 <= r2
 
         fallback = None
-        for attempt in range(48):
-            n = rng.choice((2, 3, 3, 4, 4, 5)) if wide else rng.choice((2, 3, 3, 4, 4))
+        for attempt in range(64):
+            if mode == "tremor":
+                n = rng.choice((3, 3, 4, 4, 5)) if hi_sq >= 16 else rng.choice((2, 3, 3, 4))
+            elif mode == "small":
+                n = rng.choice((2, 3))
+            else:
+                n = rng.choice((2, 2, 3, 3))
             theta = rng.uniform(0, math.tau)
             cx, cy = x, y
             pts = [(x, y)]
             steps = []
             for k in range(n):
                 picked = None
-                for sub in range(12):
+                for sub in range(16):
                     if k == 0:
                         cand_theta = theta if sub == 0 else rng.uniform(0, math.tau)
+                    elif mode == "tremor":
+                        cand_theta = theta + rng.choice((-1, 1)) * rng.uniform(0.65, 2.15)
+                    elif mode == "small":
+                        cand_theta = theta + max(-1.8, min(1.8, rng.gauss(0, 0.9)))
                     else:
                         cand_theta = theta + max(-1.5, min(1.5, rng.gauss(0, 0.55)))
-                    r = rng.uniform(1.1, 3.0) if wide else rng.uniform(1.0, 2.1)
+                    if mode == "tremor":
+                        r = rng.uniform(1.0, 2.0)
+                    elif mode == "small":
+                        r = rng.uniform(1.0, 1.6)
+                    else:
+                        r = rng.uniform(2.0, 3.0) if (hi_sq >= 9 and attempt < 40) else rng.uniform(1.0, 2.4)
                     sx, sy = round(r * math.cos(cand_theta)), round(r * math.sin(cand_theta))
-                    if sx == 0 and sy == 0:
+                    s2 = sx * sx + sy * sy
+                    if s2 == 0:
+                        continue
+                    if mode in ("tremor", "small") and s2 > 4:
+                        continue
+                    if mode == "smooth" and hi_sq >= 9 and attempt < 40 and not (4 <= s2 <= 9):
                         continue
                     if not within(cx + sx, cy + sy):
                         continue
                     if steps:
                         psx, psy = steps[-1]
                         dot = psx * sx + psy * sy
-                        if dot < -0.5 * math.hypot(psx, psy) * math.hypot(sx, sy):
+                        if dot < 0 and psx * sy - psy * sx == 0:
+                            continue
+                        if mode == "tremor":
+                            if dot < -0.82 * math.hypot(psx, psy) * math.hypot(sx, sy):
+                                continue
+                        elif dot < -0.5 * math.hypot(psx, psy) * math.hypot(sx, sy):
                             continue
                         if abs(psx) == abs(psy) and abs(sx) == abs(sy) and psx * sy == psy * sx:
                             continue
@@ -319,12 +356,17 @@ class Ui:
             if len(steps) != n:
                 continue
             d2 = (cx - x) ** 2 + (cy - y) ** 2
-            if not (lo_sq <= d2 <= hi_sq) or not within(cx, cy):
+            if not (eff_lo <= d2 <= eff_hi) or not within(cx, cy):
                 continue
+            if mode == "tremor":
+                path = sum(math.hypot(a, b) for a, b in steps)
+                straight = math.sqrt(d2) / path if path > 0 else 1.0
+                if not (0.30 <= straight <= 0.70):
+                    continue
             collinear = all(steps[0][0] * b[1] - steps[0][1] * b[0] == 0 for b in steps[1:])
             if fallback is None:
                 fallback = pts
-            if not collinear or attempt >= 24:
+            if not collinear or attempt >= 32:
                 chosen = pts
                 break
         else:
@@ -332,10 +374,25 @@ class Ui:
         if not chosen:
             return None
         t, plan = 0.0, [(0.0, chosen[0][0], chosen[0][1])]
+        n_steps = len(chosen) - 1
         for px, py in chosen[1:]:
-            t += rng.uniform(0.022, 0.055)
+            if mode == "tremor":
+                t += rng.uniform(0.07, 0.18)
+            elif mode == "small":
+                t += rng.uniform(0.04, 0.085) if n_steps <= 2 else rng.uniform(0.03, 0.06)
+            else:
+                t += rng.uniform(0.03, 0.06)
             plan.append((t, px, py))
         return plan
+
+    def _pick_read_drift(self, budget, anchor):
+        for lo_sq, hi_sq in ((4, 36), (2, 25)):
+            plan = self._drift_plan(lo_sq, hi_sq, anchor=anchor, max_radius=6)
+            if plan and plan[-1][0] > budget:
+                plan = self._drift_plan(lo_sq, hi_sq, anchor=anchor, max_radius=6, style="smooth")
+            if plan and plan[-1][0] <= budget and self.same_place(plan):
+                return plan
+        return None
 
     def read(self, lo=0.8, hi=1.2, drift=True):
         """Give the viewer time to read. A small shift must stay over the same element or outside the page."""
@@ -343,17 +400,26 @@ class Ui:
         duration = hand.rng.uniform(lo, hi)
         end = hand.now() + duration
         if not hand.strokes:
-            if drift and duration >= 0.38 and hand.at and self.page and hand.rng.random() < 0.58:
-                plan = self._drift_plan(4, 81)
-                if not plan or not self.same_place(plan):
-                    plan = self._drift_plan(2, 25)
-                    if plan and not self.same_place(plan):
-                        plan = None
-                if plan:
-                    avail = (end - hand.now()) - plan[-1][0] - 0.22
-                    if avail > 0.08:
-                        hand.wait(hand.rng.uniform(0.08, min(avail, 0.55 * duration)))
-                        hand.follow(plan)
+            if drift and duration >= 0.30 and hand.at and self.page and hand.rng.random() < 0.72:
+                anchor = hand.at
+                two = duration >= 1.1 and hand.rng.random() < 0.40
+                for seg in range(2 if two else 1):
+                    rem = end - hand.now()
+                    tail = hand.rng.uniform(0.06, 0.28)
+                    lead_lo = 0.08 if seg else 0.04
+                    reserve = 0.34 if two and seg == 0 else 0.0
+                    budget = rem - tail - lead_lo - reserve
+                    if budget <= 0.06:
+                        break
+                    plan = self._pick_read_drift(budget, anchor)
+                    if not plan:
+                        break
+                    avail = rem - plan[-1][0] - tail - reserve
+                    if avail <= lead_lo:
+                        break
+                    hi_wait = min(avail, 0.38 * rem) if two and seg == 0 else avail
+                    hand.wait(hand.rng.uniform(lead_lo, max(lead_lo, hi_wait)))
+                    hand.follow(plan)
             return hand.wait(max(0, end - hand.now()))
         hand.wait(0.3, 0.6)
         if hand.rng.random() < 0.5 and hand.at and hand.bounds and (plan := hand.strokes.fidget(hand.rng, *hand.at, hand.bounds)):
@@ -362,19 +428,35 @@ class Ui:
         if (left := end - hand.now()) > 0:
             hand.wait(left)
 
+    def _in_screen(self, x, y):
+        bounds = getattr(self.hand, "bounds", None)
+        if isinstance(bounds, (tuple, list)) and len(bounds) == 4 and all(isinstance(v, (int, float)) for v in bounds):
+            return bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3]
+        area = self.area
+        if area is not None:
+            vals = tuple(getattr(area, k, None) for k in ("left", "top", "right", "bottom"))
+            if all(isinstance(v, (int, float)) for v in vals):
+                return vals[0] <= x < vals[2] and vals[1] <= y < vals[3]
+        return x >= 0 and y >= 0
+
     def same_place(self, plan):
         """Whether the pointer stays over one element all the way, or entirely outside the page viewport."""
-        if not self.page:
+        if not self.page or not plan:
             return False
         spots = [[(x - self.ox) / self.dpr, (y - self.oy) / self.dpr] for _, x, y in plan]
         try:
             return bool(self.page.evaluate(
                 "s => { const out = p => p[0] < 0 || p[1] < 0 || p[0] >= window.innerWidth || p[1] >= window.innerHeight; "
                 "if (s.every(out)) return true; "
-                "const e = s.map(p => document.elementFromPoint(...p)); return !!e[0] && e.every(x => x === e[0]); }",
+                "const e = s.map(p => document.elementFromPoint(...p)); return e.length > 0 && e.every(x => x === e[0]); }",
                 spots))
         except Exception:
-            return False
+            x0, y0 = plan[0][1], plan[0][2]
+            if not all(self._in_screen(x, y) for _, x, y in plan):
+                return False
+            if all(math.hypot(x - x0, y - y0) <= 6.0 + 1e-9 for _, x, y in plan):
+                return True
+            return all(x < self.ox or y < self.oy for _, x, y in plan)
 
 
 def load_flow(path):

@@ -61,7 +61,7 @@ def _odds(p, k):
 
 
 def _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, wobble=1.0, s2_blend=0.05,
-                 tremor=0.0, waves2=0.0, phase2=0.0):
+                 tremor=0.0, waves2=0.0, phase2=0.0, pace_wobble=0.0015):
     total = legs[-1][1]
     out, t = [], 0.0
     while t < total:
@@ -69,7 +69,9 @@ def _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, wobble=1.0, s2_bl
         for a, b, lx, ly, bend, skew, apex in legs:
             u = _clip((t - a) / (b - a), 0, 1)
             envelope = math.sin(math.pi * u) ** 2
-            s = _ease((u + 0.0015 * wobble * envelope * math.sin(waves * u + phase)) ** skew)
+            pw = pace_wobble if a == 0 else 0.0015
+            wp = waves * 1.8 if a == 0 and pace_wobble > 0.002 else waves
+            s = _ease(_clip(u + pw * wobble * envelope * math.sin(wp * u + phase), 0.0, 1.0) ** skew)
             off = bend * math.sin(math.pi * s ** apex) + 0.002 * wobble * envelope * math.sin(waves * u + side)
             if s2 and a == 0:
                 off = s2_blend * off + s2 * wobble * envelope * math.sin(math.tau * s)
@@ -113,21 +115,37 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
         fixes = 1 if draw < (most if own["two"] == 1 else 1 - _odds(1 - most, own["two"])) else 2
         if size >= 36:
             fixes = min(fixes, 1)  # large targets do not need a second corrective leg
-    ends, legs, t, overshot = [], [], 0.0, False
+    ends, legs, t, overshot, ov_kind = [], [], 0.0, False, None
     p_over = 0.30 + 0.26 * far
+
+    def sample_overshoot():
+        cap = min(40, 0.055 * dist)
+        u = rng.random()
+        if u < 0.45:
+            kind = "hook"
+            m = min(rng.triangular(16, 36, 23), cap)
+            ang = math.atan2(dy, dx) + rng.choice((-1, 1)) * rng.uniform(0.45, 0.95)
+        elif u < 0.80:
+            kind = "micro"
+            m = min(rng.uniform(6, 14), cap)
+            ang = math.atan2(dy, dx) + rng.choice((-1, 1)) * rng.uniform(0.24, 0.58)
+        else:
+            kind = "sharp"
+            m = min(rng.triangular(16, 36, 23), cap)
+            ang = math.atan2(dy, dx) + rng.choice((-1, 1)) * rng.uniform(0.24, 0.58)
+        return kind, m, ang
+
     if fixes:
         # The miss scatters around the target and grows with distance; most throws fall short.
         miss = _clip(0.14 * own["miss"] * rng.lognormvariate(0, 0.50) * dist / care, 8, min(0.28 * dist, 160 * max(1, own["miss"])))
         past = rng.random() < p_over
         if past:
             overshot = True
-            cap = min(40, 0.055 * dist)
-            miss = min(rng.triangular(16, 36, 23), cap)  # cap overshoot so the return stays a small arc
-            turn = math.atan2(dy, dx) + rng.choice((-1, 1)) * rng.uniform(0.24, 0.58)
+            ov_kind, miss, turn = sample_overshoot()
         else:
             turn = math.atan2(dy, dx) + math.pi + _clip(rng.gauss(0, 0.35), -0.6, 0.6)
         ends.append((x1 + miss * math.cos(turn), y1 + miss * math.sin(turn)))
-        if fixes == 2:
+        if fixes == 2 and ov_kind != "micro":
             rest = _clip(rng.uniform(0.18, 0.38) * miss, 4, 36)
             turn += _clip(rng.gauss(0, 0.45), -0.8, 0.8)
             ends.append((x1 + rest * math.cos(turn), y1 + rest * math.sin(turn)))
@@ -135,9 +153,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
         first *= 1.22 + 0.10 * far  # straight onto the target: the same throw with a longer brake
         if not loose and dist >= 180 and rng.random() < p_over:
             overshot = True
-            cap = min(40, 0.055 * dist)
-            miss = min(rng.triangular(16, 36, 23), cap)
-            turn = math.atan2(dy, dx) + rng.choice((-1, 1)) * rng.uniform(0.24, 0.58)
+            ov_kind, miss, turn = sample_overshoot()
             px, py = x1 + miss * math.cos(turn), y1 + miss * math.sin(turn)
             if (px, py) != (x1, y1):
                 ends.append((px, py))
@@ -168,16 +184,22 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
                 cap = min(0.10, 70.0 / max(dist, span), 0.08 * dist / max(span, 1.0)) * wide / care
                 bend = _clip(rng.gauss(0, 0.065 * own["bend"]) / care, -cap, cap)
                 if dist >= 250 and care == 1 and not loose:
-                    floor = min(0.024 * own["bend"], cap)
+                    floor = min((0.035 if ov_kind == "hook" else 0.024) * own["bend"], cap)
                     if abs(bend) < floor:
                         bend = math.copysign(floor, bend if bend != 0 else rng.choice((-1, 1)))
             else:
                 bend = rng.gauss(0, 0.02)
-            skew = (rng.uniform(0.84, 0.98) if fixes else rng.uniform(0.74, 0.88)) * own["skew"]
+            if dist < SHORT_MOVE:
+                skew = rng.uniform(0.76, 0.94) * own["skew"]
+            else:
+                skew = (rng.uniform(0.84, 0.98) if fixes else rng.uniform(0.74, 0.88)) * own["skew"]
             if len(ends) > 1:
                 # Arc towards the side from which the correction continues, not away from it.
                 swing = _turn(math.atan2(y1 - by, x1 - bx), math.atan2(by - ay, bx - ax))
-                if overshot:
+                if ov_kind == "hook":
+                    if bend * swing > 0:
+                        bend = -bend
+                elif overshot:
                     if bend * swing < 0:
                         bend = -bend
                 elif abs(swing) < math.pi / 2 and bend * swing > 0:
@@ -187,7 +209,12 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             # Overshoots blend in a smooth U/J arc; corrective legs overlap deeply without an in-flight dead stop.
             if i == 1:
                 if overshot:
-                    a = t - max(rng.uniform(0.03, 0.08) * dur0, 0.020 if span < 15 else 0.0)
+                    if ov_kind == "hook":
+                        a = t - rng.uniform(0.14, 0.26) * dur0
+                    elif ov_kind == "micro":
+                        a = t - max(rng.uniform(0.06, 0.14) * dur0, 0.020 if span < 15 else 0.0)
+                    else:
+                        a = t - max(rng.uniform(0.03, 0.08) * dur0, 0.020 if span < 15 else 0.0)
                     d = (rng.uniform(0.145, 0.165) + 0.024 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.85, 1.18)
                 else:
                     blend = min(1.0, own["hit"] ** 0.5)
@@ -199,7 +226,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
             b = a + d
             if i == 1 and overshot:
                 sign = 1 if bend0 > 0 else (-1 if bend0 < 0 else rng.choice((-1, 1)))
-                bend = sign * rng.uniform(0.14, 0.20)
+                bend = sign * (rng.uniform(0.26, 0.42) if ov_kind == "hook" else rng.uniform(0.14, 0.20))
                 skew = rng.uniform(0.70, 0.88)
             else:
                 bend = _clip(rng.gauss(0, 0.08), -0.16, 0.16)
@@ -212,22 +239,26 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     waves2 = rng.uniform(3.0, 5.5) * math.tau
     phase2 = rng.uniform(0, math.tau)
     tremor = 0.9 * rng.uniform(0.6, 5.0) / care if dist >= SHORT_MOVE else 0.0
+    pace_wobble = rng.uniform(0.004, 0.007) if dist >= 250 else 0.0015
     s2 = rng.choice((-1, 1)) * rng.uniform(2, 6) / dist if dist >= SHORT_MOVE and rng.random() < 0.2 else 0
     s2_blend = 1.0 if dist >= 250 and care == 1 and not loose else 0.05
     if not bounds:
-        return _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0, s2_blend, tremor, waves2, phase2)
+        return _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0, s2_blend, tremor, waves2, phase2,
+                            pace_wobble=pace_wobble)
     # Keep the full sampled curve inside bounds (~10 px left/top, ~16 px right, ~26 px bottom when endpoints allow).
     def inside(pts):
         return all(bx0 <= px <= bx1 and by0 <= py <= by1 for _, px, py in pts)
 
-    out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0, s2_blend, tremor, waves2, phase2)
+    out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0, s2_blend, tremor, waves2, phase2,
+                       pace_wobble=pace_wobble)
     if inside(out):
         return out
     # First try flipping the arc inward toward the screen interior.
     legs[0][4] = -legs[0][4]
     if overshot and len(legs) > 1:
         legs[1][4] = -legs[1][4]
-    out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0, s2_blend, tremor, waves2, phase2)
+    out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, 1.0, s2_blend, tremor, waves2, phase2,
+                       pace_wobble=pace_wobble)
     if inside(out):
         return out
     # Shrink |bend| (and s2) until every sampled point clears the edges.
@@ -236,13 +267,15 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
         for factor in (0.75, 0.5, 0.3, 0.15, 0.05, 0.0):
             for k, lg in enumerate(legs):
                 lg[4] = orig[k] * (sign if k == 0 or (k == 1 and overshot) else 1) * factor
-            out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2 * factor, 1.0, s2_blend, tremor, waves2, phase2)
+            out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2 * factor, 1.0, s2_blend, tremor, waves2, phase2,
+                               pace_wobble=pace_wobble)
             if inside(out):
                 return out
     for lg in legs:
         lg[4] = 0.0
     for wf in (0.5, 0.2, 0.0):
-        out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, 0.0, wf, s2_blend, tremor, waves2, phase2)
+        out = _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, 0.0, wf, s2_blend, tremor, waves2, phase2,
+                           pace_wobble=pace_wobble)
         if inside(out):
             return out
     return out
@@ -383,7 +416,7 @@ def set_pace(events, text, wpm, rng, habits=None):
     else:
         factor = 72 / wpm  # one key, or with pastes: the usual factor for prose
     for e in typed:
-        e["gap"] = max(38 if short else 48, e["gap"] * factor)
+        e["gap"] = max(24 if short else 48, e["gap"] * factor)
         e["hold"] = max(32, e["hold"] * factor if not habits else
                         habits["hold"] * (e["hold"] / MODEL_HOLD) ** (habits["hold_spread"] / TYPED["hold_spread"]))
     _slips(events, rng)
@@ -407,7 +440,7 @@ def set_pace(events, text, wpm, rng, habits=None):
             continue
         prev_repeat = None
         floor = _clip(rng.lognormvariate(math.log(122), 0.22), 85, 190) if _one_finger(a, b) else (
-            rng.uniform(38, 55) if short else rng.uniform(48, 58))
+            rng.uniform(24, 52) if short else rng.uniform(48, 58))
         if short and idx > 0 and a.get("ch") == " " and ch.isalpha():
             b["gap"] = max(floor, b["gap"], rng.uniform(150, 260))
             floor = b["gap"]
@@ -731,13 +764,14 @@ class Hand:
         plan, real = self._move_plan(x, y, size)
         press_at = None
         if not real:
+            move_dist = math.dist(plan[0][1:], (x, y))
             # Dwell starts at the last visible pixel change.
             end = round(x), round(y)
             while len(plan) > 2 and tuple(map(round, plan[-2][1:])) == end:
                 plan.pop()
-            if glide and size >= 14 and times == 1 and self.rng.random() < 0.26:
+            if glide and move_dist >= SHORT_MOVE and size >= 14 and times == 1 and self.rng.random() < 0.26:
                 for i in range(len(plan) - 2, 0, -1):
-                    if math.dist(end, tuple(map(round, plan[i][1:]))) > 2 or plan[-1][0] - plan[i][0] > 0.04:
+                    if math.dist(end, tuple(map(round, plan[i][1:]))) > 1.0 or plan[-1][0] - plan[i][0] > 0.025:
                         break
                     press_at = i
         self.follow(plan, press_at, **({"real": True} if real else {}))
