@@ -1668,13 +1668,14 @@ class PlanTest(unittest.TestCase):
 
     def test_the_reload_shortcut_is_noted(self):
         hand = object.__new__(hi.Hand)
-        hand.rng, hand.vk, hand.reloaded_at = random.Random(5), hi.VK, None
+        hand.rng, hand.vk, hand.reloaded_at, hand.log, hand.t0 = random.Random(5), hi.VK, None, [], 0
         hand.check, hand._key, hand._scan, hand.now = lambda: None, lambda *a, **kw: None, lambda ch: 65, lambda: 7.0
         with mock.patch.object(hi.time, "sleep", lambda s: None):
             hand.hotkey("ctrl", "a")
             self.assertIsNone(hand.reloaded_at)
             hand.hotkey("ctrl", "r")
             self.assertEqual(hand.reloaded_at, 7.0)
+        self.assertEqual([set(a) for a in hand.log], [{"k", "t"}] * 2)  # that keys were used, not which
 
     def test_a_click_in_place_does_not_wait_twice(self):
         def waited(**how):
@@ -1688,12 +1689,29 @@ class PlanTest(unittest.TestCase):
                     hand.click(50, 50, **how)
             return [w for w in got if w != 0.08]  # 0.08: after the release
 
-        self.assertTrue(all(0.02 <= w <= 0.06 for w in waited(stayed=True)))
+        self.assertTrue(all(0 <= w <= 0.02 for w in waited(stayed=True)))
         self.assertGreater(max(waited()), 0.16)
         for at, stayed in ((610, 310), True), ((100, 100), False):
             mouse = mock.Mock(rng=random.Random(5), at=at, strokes=None, on_keys=False)
             record.Ui(mouse, None, mock.Mock(left=0, top=0), None).click((600, 300, 120, 100))
             self.assertEqual(mouse.click.call_args.kwargs.get("stayed", False), stayed)
+
+    def test_a_click_after_a_hover_does_not_ask_again_whether_the_target_rests(self):
+        mouse = mock.Mock(rng=random.Random(5), at=(100, 100), strokes=None, on_keys=False)
+        mouse.move.side_effect = lambda x, y, size, **kw: setattr(mouse, "at", (round(x), round(y)))
+        ui, asked = record.Ui(mouse, None, mock.Mock(left=0, top=0), None), []
+        ui._let_rest = asked.append
+        target = 600, 300, 120, 100
+        ui.move(target)
+        self.assertEqual(asked, [target])
+        ui.click(target)
+        self.assertEqual(asked, [target])
+        self.assertTrue(mouse.click.call_args.kwargs["stayed"])
+        ui.click((900, 300, 120, 100))  # somewhere else
+        self.assertEqual(len(asked), 2)
+        mouse.at = 650, 350  # on the target, but not by move(): it may just have come up there
+        ui.click(target)
+        self.assertEqual(len(asked), 3)
 
     def test_a_reposition_waits_for_the_last_shift_and_does_not_start_sticking(self):
         clock = [0.0]

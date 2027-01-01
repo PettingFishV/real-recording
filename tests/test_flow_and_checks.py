@@ -341,6 +341,7 @@ class CheckTest(unittest.TestCase):
                 ("pointer found", {"unseen": 60}),
                 ("length", {"seconds": 75.0, "changes": [(t, 900) for t in range(1, 74)]}),
                 ("not frozen", {"changes": [(1.0, 900), (10.0, 900)]}),
+                ("no idle wait", {"actions": ACTIONS + [{"k": "ready", "t": 5.0}, {"k": "click", "t": 7.6}]}),
                 ("result stays", {"changes": FACTS["changes"] + [(11.8, 900)]}),
                 ("something happens", {"changes": [(t, 20) for t in range(1, 12)], "actions": [{**m, "t": 3 * i, "ms": 2500} for i, m in enumerate(ACTIONS + [move(800, 1)])]}),
                 ("marks", {"marks": MARKS[1:]}),
@@ -351,6 +352,18 @@ class CheckTest(unittest.TestCase):
                 ("moves calm", {"actions": [move(500, 2), move(640, 3), move(800, 2)]})):
             with self.subTest(want):
                 self.assertEqual(self.bad(**change), [want])
+
+    def test_the_wait_from_ready_to_the_next_input(self):
+        ready = {"k": "ready", "t": 5.0}
+        # Measured in a take: drawn at 12.4 s, a shift of 4 px at 18.0 s, the next move at 18.7 s.
+        taken = [{"k": "keys", "t": 11.0}, {**ready, "t": 12.4}, {**move(80, 0, px=4), "t": 17.97}, {**move(256, 0, px=311), "t": 18.72}]
+        self.assertAlmostEqual(qc.idle(taken)[0], 6.32)
+        self.assertAlmostEqual(qc.idle(taken)[1], 12.8)
+        for k in "click", "type", "keys", "scroll":
+            self.assertEqual(qc.idle([ready, {"k": k, "t": 6.0}, {"k": "click", "t": 9.0}]), (1.0, 5.4))
+        self.assertEqual(qc.idle([{"k": "click", "t": 4.0}, ready]), (0.0, 0.0))  # nothing comes after it
+        self.assertEqual(qc.idle(ACTIONS), (0.0, 0.0))
+        self.assertEqual(self.bad(actions=ACTIONS + [ready, {"k": "click", "t": 7.5}]), [])
 
     def test_speed_that_flips_between_frames(self):
         def track(steps):

@@ -1,6 +1,6 @@
 # What is checked
 
-Every take is judged from numbers measured on the capture and the finished frames. `PASS` means all 15 checks held. The limits are constants at the top of `scripts/qc.py`.
+Every take is judged from numbers measured on the capture and the finished frames. `PASS` means all 16 checks held. The limits are constants at the top of `scripts/qc.py`.
 
 There are two kinds of failure. **Bad luck** means another take may pass, so one is made, up to `--tries`. If the machine did not keep up (repeated frames, uneven capture, late input, unsteady strokes), the same take is played slower, see [CONTAINER.md](./CONTAINER.md#when-the-machine-cannot-keep-up); otherwise the next seed is used. **The flow** means every take would fail the same way, so the program stops and says what to edit.
 
@@ -17,6 +17,7 @@ There are two kinds of failure. **Bad luck** means another take may pass, so one
 | Moves calm (planned moves only) | two corrections in at most 60% of the moves, for 3 or more moves | bad luck | More looks unsure. Known from the plan too |
 | Length | 5 to 60 s | flow | Shorter is hard to follow, and a longer story is better cut in two |
 | Not frozen | nothing but a resting pointer for at most 6 s | flow | A wait the viewer should not sit through |
+| No idle wait | at most 2.5 s from `ui.ready()` to the next input; shifts under 15 px do not count | bad luck | The page was usable and the hand did nothing. A tab that still shows its spinner hides this from "Not frozen". In one take the page was drawn 6.4 s before the hand moved, as the flow waited for the load event. Only flows that call `ui.ready()` are checked |
 | Something happens | more than the pointer changes | flow | Otherwise the click did nothing visible |
 | Result stays | the last change is on screen for at least 0.8 s | flow | The viewer has to see how it ends. On a page where something always moves, the last action counts instead of the last change |
 | Marks | the same as in the dry run | flow | The story took another path than the one tested |

@@ -13,6 +13,7 @@ RESTLESS = 0.25      # share of frames with something new from which a page coun
 POINTER = 150        # changed pixels of a 480x270 picture: more than a moved pointer
 LATE = 40            # ms an input event came after its plan
 FIRST_KEY = 150      # ms the first key of a text came after the hand was ready for it
+IDLE = 2.5           # s from the moment the flow calls a page ready to the next input
 LONG = 650           # px from end to end from which the speed of a move is judged frame by frame
 JITTER = 0.08        # rms of the part of the speed that flips between frames, over its peak; planned moves stay near 0.05
 SPIKE_FROM = 250     # px from end to end from which single frames are judged
@@ -76,6 +77,15 @@ def typing_checks(actions):
              f"the first key of a text came {late} ms late: call ui.warm_type() with the same arguments earlier in the flow")]
 
 
+def idle(actions):
+    """(longest wait from a ui.ready() to the next input, when it starts). A small shift of a resting hand is no input.
+    A page that is drawn but still loading, and a script that waits for the load, pass "not frozen": the tab's spinner turns."""
+    used = [a["t"] for a in actions if a["k"] in ("click", "type", "keys", "scroll") or a["k"] == "move" and a.get("px", 0) >= 15]
+    waits = [(min(t for t in used if t >= a["t"]) - a["t"], a["t"] + LEAD) for a in actions
+             if a["k"] == "ready" and any(t >= a["t"] for t in used)]
+    return max(waits, default=(0.0, 0.0))
+
+
 def still(changes, seconds, actions=()):
     """(longest stretch without a change, when it starts). A small change counts only during an action: a resting hand drifts."""
     busy = [(a["t"] + LEAD - 0.1, a["t"] + LEAD + a.get("ms", 0) / 1000 + 1) for a in actions]
@@ -85,6 +95,8 @@ def still(changes, seconds, actions=()):
 
 def judge(facts, actions, marks, expected_marks, windows=()):
     """facts: from finish.finish(). windows: titles that came up beside the program's own."""
+    waited, ready = idle(actions)
+    actions = [a for a in actions if a["k"] not in ("ready", "keys", "scroll")]  # only idle() needs these
     repeats = sum(n for _, n in facts["repeats"])
     seen = 1 - facts["unseen"] / facts["moving"] if facts["moving"] else 0
     frozen, since = still(facts["changes"], facts["seconds"], actions)
@@ -108,6 +120,7 @@ def judge(facts, actions, marks, expected_marks, windows=()):
         ("pointer found", facts["moving"] > 0 and seen >= 0.8, "take", f"the pointer is visible in {seen:.0%} of the frames in which it moves"),
         ("length", LENGTH[0] <= facts["seconds"] <= LENGTH[1], "flow", f"the clip is {facts['seconds']} s long, not {LENGTH[0]}-{LENGTH[1]} s"),
         ("not frozen", frozen <= FROZEN, "flow", f"nothing but the pointer changes for {frozen:.1f} s from {since:.1f} s on: cut or shorten that wait"),
+        ("no idle wait", waited <= IDLE, "take", f"the page is ready at {ready:.1f} s and the hand does nothing for {waited:.1f} s: wait for what the next step needs, not for the page's load event"),
         ("something happens", bool(big), "flow", "nothing but the pointer changes"),
         ("result stays", not big or facts["seconds"] - last >= HOLD, "flow", "the last change is on screen too briefly: end with ui.read(1.4, 1.9)"),
         ("marks", names == list(expected_marks) and all(0 <= t <= facts["seconds"] for _, t in marks), "flow",

@@ -343,7 +343,7 @@ class RestTest(unittest.TestCase):
             familiar.append(self.clock[0] - ready)
         self.assertEqual(self.plans, [])
         # 0.1 s each of settling is a floor.
-        self.assertTrue(0.2 - 1e-6 <= min(familiar) and max(familiar) <= 1.4 + 0.06, (min(familiar), max(familiar)))
+        self.assertTrue(0.2 - 1e-6 <= min(familiar) and max(familiar) <= 0.9 + 0.06, (min(familiar), max(familiar)))
         self.assertTrue(0.35 <= statistics.median(familiar) <= 0.43, statistics.median(familiar))
         self.assertTrue(0.2 <= statistics.mean(f < 0.3 for f in familiar) <= 0.45)
         quick = []
@@ -355,6 +355,8 @@ class RestTest(unittest.TestCase):
         self.assertGreaterEqual(min(quick), 0.22 - 1e-6)  # never off before the new content was seen
         self.assertLess(sum(q < 0.221 for q in quick), 12)  # and not all at that value
         self.assertTrue(0.35 <= statistics.median(quick) <= 0.42, statistics.median(quick))
+        self.assertLessEqual(max(quick), 0.9 + 1e-6)
+        self.assertLess(sum(q > 0.88 for q in quick), 12)  # drawn again, not cut off at the longest
         for seed in range(100):
             ui = self.clicked(seed)
             released = ui.hand.released_at

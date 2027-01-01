@@ -24,6 +24,7 @@ The app is started afresh for the dry run and for every take. State outside the 
 | `ui.click(target, times=1)`, `ui.move(target, loose=False)` | target = Playwright locator, or `(x, y)` / `(x, y, w, h)` in page CSS px (window px without a browser). `loose=True` when anywhere near will do (before a scroll, out of the way): one unhurried stroke, no correction |
 | `ui.drag(start, end, keys=())` | press, move, release: selects text, moves splitters. Straighter than a move. `keys=("alt",)` holds modifiers |
 | `ui.wait_until(lambda: ..., timeout=15)` | poll the app's state, then a short settle. Use it instead of a fixed wait whenever the app is working; `read` is only for the viewer |
+| `ui.ready()` | note that the page is usable: call it in a `wait_until` condition when that turns true; the take fails if the next input comes over 2.5 s later. After a reload wait for what the next step needs, not for the load event |
 | `ui.mark(name)` | name this moment in `take.json`; it gets a place on the contact sheet, and a row in the picture of a pair |
 | `ui.type(text, fixes=(1, 2), ...)` | `fixes` = how many corrections the viewer sees. `park=target` first moves the pointer clear of the text, loosely. `wpm` overrides the preset; `typo`, `retype`, `think` go to human-typing |
 | `ui.type(text, paste_code=True)` | pastes code identifiers from the clipboard instead of typing them. Off by default: on video a paste looks like a jump |

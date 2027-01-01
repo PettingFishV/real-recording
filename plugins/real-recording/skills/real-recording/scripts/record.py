@@ -153,6 +153,7 @@ UNHURRIED = 1.8, 3.0  # times the duration of a move that has no target to hit
 TAB_STRIP = 41  # CSS px from the top of a maximised Chrome window to its toolbar
 DRIFT_MIDDLE, DRIFT_MOST = 3.0, 14.0  # px a resting hand shifts: median, longest
 FAMILIAR = 0.45  # s: a read() that starts below this is a step the user knows, not a result to look at
+KNOWN = 0.9  # s: the longest of those
 GLANCE = 0.22  # s: the shortest of those; what has just come up is seen before the hand goes to it
 RELOAD = 3.0  # s after the reload shortcut in which the page is taken to be still drawing itself
 
@@ -203,6 +204,7 @@ class Ui:
         self._drift_free = None  # hand.now() before which no further small shift is made
         self._ready_at = None  # hand.now() when the page last gave what was waited for
         self._read_at = None  # hand.now() after the last read()
+        self._hovered = None  # where the last move() left the pointer
 
     def calibrate(self):
         """Find where the page's (0, 0) is on screen from one real mouse move."""
@@ -231,6 +233,11 @@ class Ui:
         """Name this moment: it goes to take.json, and pair.py shows the frame."""
         self.marks.append((name, time.perf_counter() - self.t0))
         print(f"T {self.marks[-1][1]:5.1f} {name}", flush=True)
+
+    def ready(self):
+        """The next target can be used from now on: qc.py measures how long the hand waits after this.
+        Call it inside the condition of a wait_until(), at the first look that finds the page usable."""
+        self.hand.note("ready")
 
     def _on_keys(self):
         return getattr(self.hand, "on_keys", False) is True
@@ -376,6 +383,14 @@ class Ui:
             except Exception:
                 pass  # box() names a target that is not there
 
+    def _hovers(self, target):
+        """Whether the pointer still lies on the target where move() left it: move() has waited for it to rest."""
+        at = self.hand.at
+        if not isinstance(at, (tuple, list)) or at != self._hovered:
+            return False
+        x, y, w, h = self.box(target)
+        return x + 2 <= at[0] <= x + w - 2 and y + 2 <= at[1] <= y + h - 2
+
     def box(self, target):
         """Screen box (x, y, w, h) of a Playwright locator, or of (x, y) / (x, y, w, h): page CSS
         pixels in Chrome, pixels from the window's top left elsewhere."""
@@ -415,12 +430,14 @@ class Ui:
         self._take_mouse()
         self._let_rest(target)
         self.hand.move(*self.aim(target), loose=loose)
+        self._hovered = self.hand.at
 
     def click(self, target, times=1, text=False, reaim=False, arrow=False):
         """text: a field with words, aimed at their start. arrow: a drop-down, whose arrow is hit now and then.
         reaim: a pointer already inside the target but well off its middle still makes a short move."""
         self._take_mouse()
-        self._let_rest(target)
+        if not self._hovers(target):
+            self._let_rest(target)
         bx, by, bw, bh = self.box(target)
         if self._covered(bx + bw / 2, by + bh / 2):
             self._uncover(bx + bw / 2, by + bh / 2)
@@ -653,7 +670,8 @@ class Ui:
         since = self._pause_start() if hand.strokes and not self._on_keys() else None
         familiar = since is not None and lo < FAMILIAR
         if familiar:
-            duration = min(1.4, hand.rng.lognormvariate(math.log(0.38), 0.5))
+            while (duration := hand.rng.lognormvariate(math.log(0.38), 0.5)) > KNOWN:
+                pass  # drawn again: a limit would pile up at one value
             if duration < GLANCE:  # drawn again below the median, which stays; not all at one value
                 duration = hand.rng.uniform(GLANCE, 0.36)
         else:

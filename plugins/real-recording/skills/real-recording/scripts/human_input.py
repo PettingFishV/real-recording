@@ -938,7 +938,7 @@ class Hand:
         self.follow(plan, press_at, **({"real": True} if real else {}))
         if press_at is None:
             self.wait(min(real["dwell"], 400) / 1000 if real else
-                      self.rng.uniform(0.02, 0.06) if stayed else
+                      self.rng.uniform(0.0, 0.02) if stayed else
                       pause_before_click(self.rng, self.speed["mouse"], self.mouse_habits))
             # As recorded, before the limits: a pile-up at a limit can be told from the hand's own pauses.
             self.note("click", **({"dwell": real["dwell"], "hold": real["hold"]} if real else {}))
@@ -978,6 +978,7 @@ class Hand:
     def scroll(self, notches):
         """Positive scrolls down."""
         self.on_keys = False
+        self.note("scroll")
         for gap, n in (self.strokes.scroll if self.strokes else plan_scroll)(self.rng, notches):
             self.wait(gap)
             self.check()
@@ -1003,6 +1004,7 @@ class Hand:
         """hotkey('ctrl', 's'): modifiers down first, up last."""
         vks = [self.vk.get(n) or self._scan(n) & 0xFF for n in names]
         self.check()
+        self.note("keys")
         for vk in vks:
             self._key(vk)
             time.sleep(self.rng.uniform(0.04, 0.1))

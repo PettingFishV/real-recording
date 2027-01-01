@@ -66,6 +66,7 @@ def perform(ui):
 | `ui.scroll(notches)` | 以不均匀的节奏滚动滚轮。正数向下。先把光标移到要滚动的区域上 |
 | `ui.read(lo, hi)` | 停住，让观众看清。默认 0.8-1.2 s |
 | `ui.wait_until(condition, timeout=15)` | 等到 `condition()` 为真，再稍停一下。condition 只读取状态 |
+| `ui.ready()` | 记下页面从此刻起能用。写在 `ui.wait_until()` 的条件里，条件成立时调用；下一次输入晚于 2.5 s，这次录制会被拒绝。刷新之后，等下一步要用的东西出现：load 事件可能比页面画好晚几秒 |
 | `ui.mark(name)` | 给这一刻起名。它会出现在关键帧拼图上；录对比时，在 `pair.png` 里占一行 |
 | `ui.hand.hotkey("ctrl", "s")` | 组合键 |
 | `ui.widget(name, role, nth=0)` | Linux 程序里的控件，按无障碍名称和角色查找。用 `.text()`、`.checked()`、`.count()` 读取 |

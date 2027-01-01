@@ -66,6 +66,7 @@ The app starts afresh for the dry run and for every take. State outside the cont
 | `ui.scroll(notches)` | Turns the wheel in uneven bursts. Positive is down. Put the pointer over the pane first |
 | `ui.read(lo, hi)` | Holds still so the viewer can read. 0.8-1.2 s by default |
 | `ui.wait_until(condition, timeout=15)` | Waits until `condition()` is true, then settles briefly. The condition only reads state |
+| `ui.ready()` | Notes that the page can be used from now on. Call it in the condition of a `ui.wait_until()`, when that turns true; a take in which the next input comes over 2.5 s later is refused. After a reload wait for what the next step needs: the load event can come seconds after the page is drawn |
 | `ui.mark(name)` | Names this moment. It gets a place on the contact sheet; in a pair, a row in `pair.png` |
 | `ui.hand.hotkey("ctrl", "s")` | Key chord |
 | `ui.widget(name, role, nth=0)` | A control of a Linux program, by accessible name and role. `.text()`, `.checked()` and `.count()` read it |
