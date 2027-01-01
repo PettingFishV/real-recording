@@ -32,7 +32,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "88c9bcfcbcb8a2b8")
+        self.assertEqual(digest(motion(7)), "d0accc8123ef3893")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -649,18 +649,22 @@ class PlanTest(unittest.TestCase):
         page.evaluate.return_value = True
         ui = record.Ui(hand, page, SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
 
+        def read(*a, **kw):  # each pause on its own: no cooldown carried over from the one before
+            ui._drift_free = None
+            ui.read(*a, **kw)
+
         # Below 0.30 s threshold: never drifts.
         for _ in range(30):
             clock[0] = 0.0
             hand.at = (20, 30)
-            ui.read(0.28, 0.28)
+            read(0.28, 0.28)
         hand.follow.assert_not_called()
 
         # drift=False suppresses drift even on long reads.
         for _ in range(30):
             clock[0] = 0.0
             hand.at = (20, 30)
-            ui.read(0.90, 0.90, drift=False)
+            read(0.90, 0.90, drift=False)
         hand.follow.assert_not_called()
 
         # Short 0.35 s pauses (>= 0.30 s) now drift with >= 0.06 s tail.
@@ -668,10 +672,11 @@ class PlanTest(unittest.TestCase):
         for _ in range(200):
             clock[0] = 0.0
             hand.at = (20, 30)
-            ui.read(0.35, 0.35)
+            read(0.35, 0.35)
         self.assertGreater(len(drifts), 60)
 
-        # A pointer that has not moved for 0.6 s always drifts; one that just did, mostly.
+        # A pointer that has lain past its patience mostly stays; one that just moved mostly drifts.
+        ui._patience = lambda: 0.6
         drifts.clear()
         margins = []
         after_still, after_motion = [], []
@@ -680,7 +685,7 @@ class PlanTest(unittest.TestCase):
             hand.at = (20, 30)
             hand.moved = -2.0 if i % 2 else -0.1
             before = len(drifts)
-            ui.read(0.50, 0.50)
+            read(0.50, 0.50)
             (after_still if i % 2 else after_motion).append(len(drifts) > before)
             if len(drifts) > before:
                 start_t, end_t, plan = drifts[-1]
@@ -688,24 +693,24 @@ class PlanTest(unittest.TestCase):
                 margins.append(clock[0] - end_t)
                 self.assertLessEqual(math.dist(plan[-1][1:], (20, 30)), 6.0 + 1e-9)
         hand.moved = None
-        self.assertEqual(statistics.mean(after_still), 1.0)
+        self.assertTrue(0.48 <= statistics.mean(after_still) <= 0.62, statistics.mean(after_still))
         self.assertTrue(0.78 <= statistics.mean(after_motion) <= 0.90)
         self.assertGreaterEqual(min(margins), 0.06 - 1e-6)
         self.assertLess(min(margins), 0.14)
         self.assertGreater(statistics.mean(m < 0.22 for m in margins), 0.20)
 
-        # Pauses of 0.90 s and more run a second drift segment at ~65% of drifted pauses.
+        # Pauses of 0.90 s and more may run a second shift, when the cooldown of the first has passed.
         seg_counts, long_tails = [], []
         for _ in range(400):
             clock[0] = 0.0
             hand.at = (20, 30)
             before = len(drifts)
-            ui.read(1.30, 1.30)
+            read(1.30, 1.30)
             n_seg = len(drifts) - before
             seg_counts.append(n_seg)
             if n_seg:
                 long_tails.append(clock[0] - drifts[-1][1])
-        self.assertTrue(0.40 <= seg_counts.count(2) / 400 <= 0.65)
+        self.assertLess(seg_counts.count(2) / 400, 0.2, seg_counts.count(2) / 400)
         self.assertGreaterEqual(min(long_tails), 0.06 - 1e-6)
 
         # When first plan fails same_place, falls back to narrow (2, 25) plan.
@@ -721,7 +726,7 @@ class PlanTest(unittest.TestCase):
             clock[0] = 0.0
             hand.at = (20, 30)
             calls[0] = 0
-            ui.read(0.45, 0.45)  # too short for a reposition, which would ask the page as well
+            read(0.45, 0.45)  # too short for a reposition, which would ask the page as well
         self.assertGreater(len(drifts), 30)
         for _, _, plan in drifts:
             d = math.dist(plan[-1][1:], (20, 30))
@@ -734,7 +739,7 @@ class PlanTest(unittest.TestCase):
         for _ in range(30):
             clock[0] = 0.0
             hand.at = (20, 30)
-            ui.read(2.0, 2.0)
+            read(2.0, 2.0)
         hand.follow.assert_not_called()
 
     def test_drift_plan_mixed_modes_and_straightness(self):
@@ -774,7 +779,7 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(0.36 <= n_linear / 2000 <= 0.47)
 
     def test_post_click_relaxation_drift(self):
-        """Ui.click performs a 1-3 px post-click drift (~25%, 0.08-0.18 s) when same_place passes and skips when it fails."""
+        """Ui.click performs a 1-3 px post-click drift (~10%, 0.08-0.18 s) when same_place passes and skips when it fails."""
         hand = mock.Mock(rng=random.Random(41), at=(500, 400), strokes=None, bounds=(0, 0, 1920, 1080))
         page = mock.Mock()
         page.evaluate.return_value = True
@@ -787,7 +792,7 @@ class PlanTest(unittest.TestCase):
                 plan = hand.follow.call_args.args[0]
                 durs.append(plan[-1][0])
                 nets.append(math.hypot(plan[-1][1] - plan[0][1], plan[-1][2] - plan[0][2]))
-        self.assertTrue(0.18 <= len(durs) / 400 <= 0.33)
+        self.assertTrue(0.06 <= len(durs) / 400 <= 0.15)
         self.assertTrue(all(0.08 <= d <= 0.18 for d in durs))
         self.assertTrue(all(1.0 - 1e-9 <= n <= 3.0 + 1e-9 for n in nets))
         self.assertGreater(max(nets), 2.5)
@@ -806,7 +811,7 @@ class PlanTest(unittest.TestCase):
         hand.at = (540, 416)
         for _ in range(400):
             ui.click((500, 400, 80, 32))
-        self.assertTrue(0.57 <= hand.follow.call_count / 400 <= 0.73, hand.follow.call_count)
+        self.assertTrue(0.19 <= hand.follow.call_count / 400 <= 0.31, hand.follow.call_count)
 
     def test_drift_plan_no_reversals_or_diagonal_grid(self):
         """Continuous-angle _drift_plan never makes 180-deg fold-backs or repeated 45-deg grid pairs."""
@@ -1320,18 +1325,19 @@ class PlanTest(unittest.TestCase):
         with mock.patch.object(record.time, "perf_counter", lambda: clock[0]):
             ui.wait_until(lambda: clock[0] >= 3.0, settle=(0.1, 0.1))
             plans = [c.args[0] for c in hand.follow.call_args_list]
-            self.assertGreater(len(plans), 3)
+            self.assertGreater(len(plans), 1)
             self.assertTrue(all(math.dist((500, 400), p[-1][1:]) <= 4 for p in plans))
             # Over something that would light up, it stays.
             bare[0], clock[0] = "", 0.0
             hand.follow.reset_mock()
             ui.wait_until(lambda: clock[0] >= 3.0, settle=(0.1, 0.1))
             hand.follow.assert_not_called()
-            # A settle that ends over 0.6 s after the last move adds one small shift.
+            # A settle that ends longer than the pointer's patience after the last move adds one small shift.
             page.evaluate.side_effect = lambda js, *a: True
             for moved, want in ((-1.0, 1), (0.0, 0)):
                 clock[0], hand.moved = 0.0, moved
                 hand.follow.reset_mock()
+                ui._drift_free, ui._patience = None, lambda: 0.6
                 ui.wait_until(lambda: True, settle=(0.1, 0.1))
                 self.assertEqual(hand.follow.call_count, want)
 
@@ -1445,13 +1451,86 @@ class PlanTest(unittest.TestCase):
         long = 0
         for _ in range(400):
             clock[0] = hand.moved = 0.0
+            ui._drift_free = None
             still.clear()
             ui.read(1.1, 1.1, reposition=False)
             long += max([*still, clock[0] - hand.moved]) >= 0.8
-        self.assertLess(long / 400, 0.03)
+        self.assertLess(long / 400, 0.3)  # some stay put: the second shift waits for the cooldown
         # On a narrow control only shifts of 2 px stay put, and one is still found.
         ui.same_place = lambda plan: all(math.dist(plan[0][1:], p[1:]) <= 2 for p in plan)
         self.assertTrue(all(ui._pick_read_drift(0.5, (100, 100)) for _ in range(200)))
+
+    def test_small_shifts_wait_for_each_other(self):
+        clock, starts = [0.0], []
+        hand = SimpleNamespace(rng=random.Random(5), at=(100, 100), strokes=None, moved=0.0, now=lambda: clock[0])
+        hand.wait = lambda lo, hi_v=None: clock.__setitem__(0, clock[0] + (lo if hi_v is None else hand.rng.uniform(lo, hi_v)))
+
+        def follow(plan, **kw):
+            starts.append((clock[0], clock[0] + plan[-1][0]))
+            clock[0] += plan[-1][0]
+            hand.moved = clock[0]
+
+        hand.follow = follow
+        page = mock.Mock()
+        page.evaluate.return_value = True
+        ui = record.Ui(hand, page, SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
+        for _ in range(600):
+            ui.read(0.5, 1.4, reposition=False)
+        gaps = [b[0] - a[1] for a, b in zip(starts, starts[1:])]
+        self.assertGreaterEqual(min(gaps), 0.4 - 1e-9)
+        self.assertGreater(sum(g >= 1.0 for g in gaps) / len(gaps), 0.2)
+        patience = [ui._patience() for _ in range(3000)]
+        self.assertTrue(min(patience) >= 0.35 and max(patience) <= 2.5)
+        self.assertTrue(0.82 < statistics.median(patience) < 0.98)
+        self.assertGreater(statistics.pstdev(patience), 0.3)
+
+    def test_the_pointer_lies_while_the_hands_are_on_the_keys(self):
+        hand = object.__new__(hi.Hand)
+        hand.rng, hand.log, hand.vk, hand.t0 = random.Random(5), [], hi.VK, 0
+        hand.check = hand._key = hand.press = hand.release = hand.wait = hand.follow = lambda *a, **kw: None
+        hand._move_plan = lambda *a, **kw: ([(0.0, 0, 0), (0.1, 5, 5)], {"dwell": 1, "hold": 40})
+        hand.strokes = None
+        self.assertFalse(hand.on_keys)
+        with mock.patch.object(hi.time, "sleep", lambda s: None):
+            for back_to_mouse in (lambda: hand.move(5, 5), lambda: hand.click(5, 5)):
+                hand.hotkey("ctrl", "back")
+                self.assertTrue(hand.on_keys)
+                back_to_mouse()
+                self.assertFalse(hand.on_keys)
+        hand.speed, hand.typing_habits = hi.SPEEDS["fast"], None
+        hand._play, hand._strokes = lambda acts, start_at=None: None, lambda events: []
+        with mock.patch.object(hi, "plan_typing", return_value=[dict(k="char", ch="a", gap=100, hold=60)]):
+            hand.type("a")
+        self.assertTrue(hand.on_keys)
+
+        clock = [0.0]
+        mouse = mock.Mock(rng=random.Random(7), at=(120, 60), strokes=None, moved=-9.0, on_keys=True)
+        mouse.now.side_effect = lambda: clock[0]
+        mouse.wait.side_effect = lambda lo, hi_v=None: clock.__setitem__(0, clock[0] + lo)
+        page = mock.Mock()
+        page.evaluate.return_value = True
+        ui = record.Ui(mouse, page, SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
+        with mock.patch.object(record.time, "perf_counter", lambda: clock[0]):
+            ui.wait_until(lambda: clock[0] >= 3.0, settle=(0.1, 0.1))
+        ui.read(2.0, 2.0)
+        mouse.follow.assert_not_called()
+
+    def test_typing_plan_never_erases_what_was_right(self):
+        def keys(text):
+            return [dict(k="back", gap=100, hold=60) if c == "<" else dict(k="char", ch=c, gap=100, hold=60) for c in text]
+
+        needless, slip, both = keys("on target<<<<<<target"), keys("on tarh<get"), keys("om<n tarh<get<<et")
+        self.assertEqual(hi.edits(needless, "on target"), (0, 1))
+        self.assertEqual(hi.edits(slip, "on target"), (1, 0))
+        self.assertEqual(hi.edits(both, "on target"), (2, 1))
+        hand = object.__new__(hi.Hand)
+        for fixes, plans, want in (((1, 1), [needless, slip], slip), (None, [needless, keys("on target")], keys("on target")),
+                                   (None, [needless] * 400, needless)):
+            with mock.patch.object(hi, "plan_typing", side_effect=plans):
+                got, n = hand._build_typing_plan(random.Random(1), "on target", False, fixes, None, {})
+            self.assertEqual((got, n), (want, hi.edits(want, "on target")[0]))
+        with mock.patch.object(hi, "plan_typing", return_value=needless), self.assertRaises(RuntimeError):
+            hand._build_typing_plan(random.Random(1), "on target", False, (0, 1), None, {})
 
     def test_move_durations_spread(self):
         times = [hi.plan_move(random.Random(s), 0, 300, 800, 300, size=40, loose=True)[-1][0] for s in range(400)]

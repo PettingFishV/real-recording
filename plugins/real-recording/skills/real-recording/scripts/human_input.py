@@ -247,7 +247,9 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
                     d = (0.085 + 0.024 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.76, 1.30)
                     if fixes == 1:
                         # Keep the secondary peak below the main throw.
-                        d = max(d, 2.8 * dur0 * span / max(1, math.hypot(ax - x0, ay - y0)))
+                        d = max(d, 3.6 * dur0 * span / max(1, math.hypot(ax - x0, ay - y0)))
+                        if span > 80:
+                            d = max(d, 0.17)  # a long second stroke in a few frames reads as a second throw
             else:
                 a = t - rng.uniform(0.18, 0.34) * prev_d
                 d = (0.072 + 0.018 * math.log2(1 + span / max(size * 0.5, 10))) * rng.uniform(0.82, 1.22)
@@ -428,6 +430,24 @@ def _slips(events, rng):
         if near and FINGER.get(wrong.lower()) in (FINGER[ch], FINGER.get(prev)):
             replacement = rng.choice(near)
             events[start]["ch"] = replacement.upper() if right.isupper() else replacement
+
+
+def edits(events, text):
+    """(corrections, needless): backspace runs that erase something wrong, and runs that erase only
+    right text, which is then typed again the same."""
+    typed, real, needless, erasing = "", 0, 0, False
+    for e in events:
+        if e["k"] == "back":
+            if not erasing:
+                if text.startswith(typed):
+                    needless += 1
+                else:
+                    real += 1
+            typed = typed[:-1]
+        else:
+            typed += e.get("text") or e.get("ch", "")
+        erasing = e["k"] == "back"
+    return real, needless
 
 
 def set_pace(events, text, wpm, rng, habits=None):
@@ -645,6 +665,7 @@ class Hand:
     every key and button on the way out."""
     vk = VK
     SUBSTEP = 0.0025  # max substep (s) for densifying moving segments
+    on_keys = False  # the hand left the mouse for the keyboard, and has not gone back
 
     def __init__(self, seed=None, speed=DEFAULT_SPEED, habits=None, strokes=None):
         """For the speed "me". habits: a checked profile (habits.py); a part it lacks is the preset's. strokes: a
@@ -662,6 +683,7 @@ class Hand:
         self.rng = random.Random(self.seed)
         self.down, self.button, self.at, self.foreign = {}, False, None, None
         self.moved = None  # now() when the pointer last moved
+        self.on_keys = False
         self.bounds = None  # (left, top, right, bottom): a stray throw must not leave this screen
         self.us = user32.LoadKeyboardLayoutW("00000409", 0) if WINDOWS else None
         self.log = []  # what was played, for the take's report
@@ -764,6 +786,7 @@ class Hand:
         return plan, real[1] if real else None
 
     def move(self, x, y, size=40, slow=1.0, care=1.0, loose=False):
+        self.on_keys = False
         plan, real = self._move_plan(x, y, size, slow, care, loose)
         self.follow(plan, **({"real": True} if real else {}))
         return real
@@ -808,6 +831,7 @@ class Hand:
         self._mouse(LEFT_UP)
 
     def click(self, x, y, size=40, times=1, glide=True, slow=1.0):
+        self.on_keys = False
         plan, real = self._move_plan(x, y, size, slow)
         press_at = None
         if not real:
@@ -860,6 +884,7 @@ class Hand:
 
     def scroll(self, notches):
         """Positive scrolls down."""
+        self.on_keys = False
         for gap, n in (self.strokes.scroll if self.strokes else plan_scroll)(self.rng, notches):
             self.wait(gap)
             self.check()
@@ -890,20 +915,29 @@ class Hand:
         for vk in reversed(vks):
             time.sleep(self.rng.uniform(0.02, 0.06))
             self._key(vk, up=True)
+        self.on_keys = True
 
     def _typing_key(self, text, paste_code, fixes, knobs):
         return (text, bool(paste_code), tuple(fixes) if fixes is not None else None, tuple(sorted(knobs.items())))
 
     def _build_typing_plan(self, rng, text, paste_code, fixes, typing_habits, knobs):
-        for i in range(200):
+        spare = None
+        for i in range(400):
             own = typing_habits
             if own and fixes and i > 20:  # the flow wants fewer slips than this user makes
                 own = {**own, **{k: own[k] * 0.9 ** (i - 20) for k in ("fixes", "redo")}}
             events = plan_typing(text, rng.randrange(1 << 30), paste_code, habits=own, **knobs)
-            n = sum(a["k"] != "back" and b["k"] == "back" for a, b in zip(events, events[1:]))
-            if not fixes or fixes[0] <= n <= fixes[1]:
+            n, needless = edits(events, text)
+            if fixes:
+                if not needless and fixes[0] <= n <= fixes[1]:
+                    return events, n
+            elif not needless:
                 return events, n
-        raise RuntimeError(f"no plan with {fixes} corrections in 200 tries")
+            else:
+                spare = spare or (events, n)
+                if i >= 20:  # these knobs or habits nearly always retype: better that than no text
+                    return spare
+        raise RuntimeError(f"no plan with {fixes} corrections in 400 tries")
 
     def warm_type(self, text, paste_code=False, fixes=None, **knobs):
         """Pre-plan typing in a background thread so a matching type() call starts without Node latency."""
@@ -958,6 +992,7 @@ class Hand:
         finally:
             if saved is not None:
                 _clipboard(saved)
+        self.on_keys = not (nudge and self.at)
         if nudge and self.at:
             # Optional return-to-mouse shift when the caller knows the hand leaves the keyboard.
             self.wait(0.12, 0.22)

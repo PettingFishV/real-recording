@@ -181,6 +181,7 @@ class Ui:
         self.ox, self.oy, self.dpr = area.left, area.top, 1.0
         self.t0, self.marks = time.perf_counter(), []
         self._repositions, self._shifted = 0, None
+        self._drift_free = None  # hand.now() before which no further small shift is made
 
     def calibrate(self):
         """Find where the page's (0, 0) is on screen from one real mouse move."""
@@ -210,6 +211,29 @@ class Ui:
         self.marks.append((name, time.perf_counter() - self.t0))
         print(f"T {self.marks[-1][1]:5.1f} {name}", flush=True)
 
+    def _on_keys(self):
+        return getattr(self.hand, "on_keys", False) is True
+
+    def _cooled(self):
+        now = self.hand.now()
+        return self._drift_free is None or not isinstance(now, float) or now >= self._drift_free
+
+    def _drifted(self):
+        """Call after a shift: the next small one waits, so that two do not come as a pair."""
+        now = self.hand.now()
+        if isinstance(now, float):
+            self._drift_free = now + min(2.5, max(0.4, self.hand.rng.lognormvariate(math.log(0.9), 0.45)))
+
+    def _patience(self):
+        """Seconds a pointer lies before it counts as still, a different time each time."""
+        return min(2.5, max(0.35, self.hand.rng.lognormvariate(math.log(0.9), 0.5)))
+
+    def _rebuilding(self):
+        try:
+            return self.page.evaluate("document.readyState") == "loading"
+        except Exception:
+            return True
+
     def wait_until(self, condition, timeout=15, settle=(0.25, 0.45), toward=None):
         """Poll condition() (read state only), then pause briefly. Returns its value.
         toward: the target that comes next, if the hand may already edge towards it."""
@@ -221,28 +245,33 @@ class Ui:
             now = time.perf_counter()
             if now > end:
                 raise RuntimeError(f"still waiting after {timeout} s")
-            if not asked and now - start >= 0.6:
+            if not asked and now - start >= 0.6 and not self._on_keys():
                 asked = True
                 plan = self._reposition(0.35, toward)
                 if plan:
                     self.hand.follow(plan)
+                    self._drifted()
                     anchor = self.hand.at
                     next_drift = time.perf_counter() + self._drift_gap()
                     continue
             if now >= next_drift:
                 if anchor is None and self.hand.at:
                     anchor = self.hand.at
-                if self.hand.at and self.page and self.hand.rng.random() < 0.90:
-                    if self.hand.strokes:
+                if self.hand.at and self.page and not self._on_keys() and self.hand.rng.random() < 0.90:
+                    cooled = self._cooled()
+                    if not cooled:  # only the shift of a page being rebuilt does not wait
+                        plan, real = None if self.hand.strokes or not self._rebuilding() else self._reload_drift(), False
+                    elif self.hand.strokes:
                         plan = self.hand.bounds and self.hand.strokes.fidget(self.hand.rng, *self.hand.at, self.hand.bounds)
                         real = True
                     else:
                         plan = self._drift_plan(4, 25, anchor=anchor)
                         real = False
-                    if plan and not real and not self.same_place(plan):
+                    if cooled and plan and not real and not self.same_place(plan):
                         plan = self._reload_drift()
                     if plan and (not real or self.same_place(plan)):
                         self.hand.follow(plan, **({"real": True} if real else {}))
+                        self._drifted()
                         next_drift = time.perf_counter() + self._drift_gap()
                         continue
                 next_drift = time.perf_counter() + self._drift_gap()
@@ -250,10 +279,11 @@ class Ui:
         self.hand.wait(*settle)
         moved = getattr(self.hand, "moved", None)
         if (not self.hand.strokes and self.page and self.hand.at and isinstance(moved, float)
-                and self.hand.now() - moved > 0.45):
+                and not self._on_keys() and self._cooled() and self.hand.now() - moved > self._patience()):
             plan = self._drift_plan(1, 9, anchor=self.hand.at, max_radius=3, style="small")
             if plan and self.same_place(plan):
                 self.hand.follow(plan)
+                self._drifted()
         return got
 
     def _drift_gap(self):
@@ -340,10 +370,12 @@ class Ui:
         at = self.hand.at
         if (not self.hand.strokes and self.page
                 and isinstance(at, (tuple, list)) and len(at) == 2
-                and self.hand.rng.random() < (0.65 if stayed else 0.25)):  # in place: hover, click and read add up
+                and not self._on_keys() and self._cooled()
+                and self.hand.rng.random() < (0.25 if stayed else 0.10)):  # in place: hover, click and read add up
             plan = self._drift_plan(1, 9, anchor=at, max_radius=3, style="small")
             if plan and self.same_place(plan):
                 self.hand.follow(plan)
+                self._drifted()
 
     def _page_point(self, x, y):
         return [(x - self.ox) / self.dpr, (y - self.oy) / self.dpr]
@@ -592,17 +624,21 @@ class Ui:
         hand = self.hand
         duration = hand.rng.uniform(lo, hi)
         end = hand.now() + duration
+        if self._on_keys():  # the hand is not on the mouse
+            return hand.wait(max(0, end - hand.now()))
         if not hand.strokes:
             moved = getattr(hand, "moved", None)
-            still = duration >= 0.35 and isinstance(moved, float) and hand.now() - moved > 0.45
-            # A pause that would leave the pointer lying for 0.8 s gets its drift too, and so does a
-            # hover: the click in place that follows it adds to the stillness.
-            chance = 1.0 if still or not reposition or isinstance(moved, float) and end - moved > 0.8 else 0.85
+            still = duration >= 0.35 and isinstance(moved, float) and hand.now() - moved > self._patience()
+            # A hover gets its drift: the click in place that follows it adds to the stillness. A pointer
+            # that has lain, or would lie for 0.8 s, mostly stays: a resting hand is often quite still.
+            lain = still or isinstance(moved, float) and end - moved > 0.8
+            chance = 1.0 if not reposition else 0.55 if lain else 0.85
             if (drift and reposition and duration >= 0.5 and self.page
                     and (plan := self._reposition(0.35, toward, end - hand.now() - 0.2))):
                 lead = max(0.08, 0.4 * (end - hand.now() - plan[-1][0]))
                 hand.wait(hand.rng.uniform(0.08, min(lead, 0.25) if still else lead))
                 hand.follow(plan)
+                self._drifted()
             elif drift and duration >= 0.30 and hand.at and self.page and hand.rng.random() < chance:
                 anchor = hand.at
                 two = duration >= 0.90 and hand.rng.random() < 0.65
@@ -624,11 +660,14 @@ class Ui:
                     if not seg and isinstance(moved, float):  # do not add to the stillness before this pause
                         hi_wait = min(hi_wait, 0.15 if still else max(lead_lo, 0.65 - (hand.now() - moved)))
                     hand.wait(hand.rng.uniform(lead_lo, max(lead_lo, hi_wait)))
-                    hand.follow(plan)
+                    if self._cooled():
+                        hand.follow(plan)
+                        self._drifted()
             if drift and isinstance(moved, float) and hand.at and self.page and end - hand.now() > 0.7:
                 hand.wait(0.2, 0.4)  # what is left would lie still: one more small shift
-                if plan := self._pick_read_drift(end - hand.now() - 0.1, hand.at):
+                if self._cooled() and (plan := self._pick_read_drift(end - hand.now() - 0.1, hand.at)):
                     hand.follow(plan)
+                    self._drifted()
             return hand.wait(max(0, end - hand.now()))
         hand.wait(0.3, 0.6)
         if hand.rng.random() < 0.5 and hand.at and hand.bounds and (plan := hand.strokes.fidget(hand.rng, *hand.at, hand.bounds)):

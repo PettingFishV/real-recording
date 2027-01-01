@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Planned typing: a correction always fixes something wrong; right text is no longer erased and typed again.
+- Planned pointer: small shifts wait for each other, so they no longer come in pairs, and a still pointer waits a different time before one; shifts after a click are rarer.
+- Planned pointer: after typing or a shortcut the pointer lies until the next move or click.
+- Planned pointer: a long second stroke of a move is slower.
 - Planned pointer: move durations vary more, some corrections show their own speed peak, and a resting hand sometimes moves 12-90 px to bare page. A click waits for a tooltip over its target to go.
 - Planned typing: in short phrases, keys of one hand are at least 55 ms apart.
 - Planned pointer: a click lands a little short of the middle, on the side it came from; far and small targets take slightly longer; shifts to nowhere are two to three times slower and more frequent; the pause before a click is shorter; waits leave the pointer still less often.
