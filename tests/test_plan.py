@@ -1688,7 +1688,7 @@ class PlanTest(unittest.TestCase):
                     hand.click(50, 50, **how)
             return [w for w in got if w != 0.08]  # 0.08: after the release
 
-        self.assertTrue(all(0.06 <= w <= 0.16 for w in waited(stayed=True)))
+        self.assertTrue(all(0.02 <= w <= 0.06 for w in waited(stayed=True)))
         self.assertGreater(max(waited()), 0.16)
         for at, stayed in ((610, 310), True), ((100, 100), False):
             mouse = mock.Mock(rng=random.Random(5), at=at, strokes=None, on_keys=False)

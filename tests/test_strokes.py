@@ -131,6 +131,37 @@ class PlayTest(unittest.TestCase):
             x, y = to
         self.assertGreater(len(seen), 30)
 
+    def test_a_target_near_the_bottom_is_not_overshot_onto_the_edge(self):
+        box, edge = (0, 0, 1920, 1080), 1080 - strokes.FLOOR
+        dips = lambda depth: {"p": [[0, 0, 0], [80, 60, 200], [160, 90, 300 + depth], [240, 100, 300]], "dwell": 50, "hold": 80}
+
+        def lowest(own, y0, y1, seed):
+            own.used.clear()
+            got = own.move(random.Random(seed), 500, y0, 600, y1, box)
+            return got and max(y for _, _, y in got[0])
+
+        own = strokes.Strokes(library(self.tmp.name, click=[dips(25 if i % 2 else 5) for i in range(260)]))
+        self.assertTrue(all(lowest(own, 750, 1050, seed) < edge for seed in range(30)))
+        # Nothing else is alike: the old rule, the screen itself, is what is left.
+        deep = strokes.Strokes(library(self.tmp.name, click=[dips(25) for _ in range(260)]))
+        self.assertEqual(lowest(deep, 750, 1050, 1), 1075)
+        self.assertEqual(len(deep.used), 1)
+        # A target on the edge itself may be reached by any of them.
+        self.assertTrue(any(lowest(own, 770, 1070, seed) >= edge for seed in range(30)))
+
+    def test_a_click_notes_the_recorded_pause_and_hold(self):
+        hand = hi.Hand(3, hi.ME, None, library(self.tmp.name, click=[
+            {"p": line(400, 200), "dwell": 900, "hold": 300} for _ in range(260)]))
+        hand.put = lambda x, y: setattr(hand, "at", (round(x), round(y)))
+        hand.check, hand.at = lambda: None, (100, 100)
+        hand.press = hand.release = lambda: None
+        waits = []
+        hand.wait = lambda lo, hi_v=None: waits.append(lo)
+        with mock.patch.object(hi.time, "sleep", lambda s: None):
+            hand.click(500, 300)
+        self.assertEqual([(a["dwell"], a["hold"]) for a in hand.log if a["k"] == "click"], [(900, 300)])
+        self.assertEqual(waits[0], 0.4)
+
     def test_the_same_seed_plays_the_same(self):
         plans = [strokes.Strokes(library(self.tmp.name)).move(random.Random(4), 0, 0, 400, 100)[0] for _ in range(2)]
         self.assertEqual(*plans)

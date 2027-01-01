@@ -5,7 +5,9 @@
 - Typing plans start `node` once for up to 40 candidates instead of once for each, so a short text with `fixes=(1, 1)` is planned in a fraction of a second. The plan for a seed is the same.
 - A new check, also in the dry run, refuses a take in which the first key of a text comes over 150 ms after the hand was ready for it. `actions.json` says for each text how long it waited for its plan (`waited`), when the first key came after the pointer's last move (`first`) and how late that was (`behind`), in ms.
 - After the keys, a move, click or drag starts after a pause of 0.08-0.22 s and no nudge. `ui.back_to_mouse()` in a flow still nudges, but only pauses while the page is rebuilt and for 3 s after Ctrl+R, and never ends on something that may have a tooltip.
-- A click where the pointer already rests waits 0.06-0.16 s before the press.
+- A click where the pointer already rests waits 0.02-0.06 s before the press.
+- `--speed me`: a move to a target at least 12 px above the bottom edge of the screen no longer runs onto that edge, unless no recorded stroke alike stays clear of it.
+- `--speed me`: `actions.json` notes the recorded pause before each click (`dwell`) and how long the button was held (`hold`), in ms, before any limit.
 - A move, click or drag to a locator first waits, 1.5 s at most, until the page has stopped moving it. A click on a button of a dialog that was still zooming in landed beside it and closed the dialog.
 - `--speed me`: a pause is drawn once and counted from the click's release or the page's answer, whichever is later. After one, `ui.read(lo, hi)` with `lo` under 0.45 s takes 0.22-1.4 s, mostly about 0.38 s; other pauses last as long as the flow says.
 - `--speed me`: while a page loads, the first small shift comes after 0.65 s or more and is rare; there is none while the page is being rebuilt or on the browser's own controls.

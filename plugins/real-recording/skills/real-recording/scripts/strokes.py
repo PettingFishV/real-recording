@@ -22,6 +22,7 @@ ENOUGH = 200          # clicks from which a take of one minute does not repeat a
 POOL = 12             # the closest strokes, of which one is drawn
 LENGTH, ANGLE = 0.12, 0.35  # log of the length ratio, and rad, that count as equally far off
 MICRO = 3, 14         # px a resting hand shifts
+FLOOR = 12            # px above the bottom edge: lower, most of the arrow is off the screen
 FLIPS = (1, 1), (1, -1), (-1, 1), (-1, -1)
 
 
@@ -190,13 +191,20 @@ class Strokes:
                      for i, f in enumerate(FLIPS)]
         near.sort(key=lambda n: n[:2])
         near = near[:POOL * 3]
+        # A target away from the bottom edge is not overshot onto it, unless every stroke alike does so.
+        floor = bounds[3] - FLOOR if bounds and max(y0, y1) < bounds[3] - FLOOR else math.inf
+        low = None
         while near:
             _, _, s, flip = near.pop(rng.randrange(min(POOL, len(near))))
             plan = [(t, x0 + x, y0 + y) for t, x, y in fit(s["p"], flip, dx, dy)]
             if not bounds or all(bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3] for _, x, y in plan):
-                self.used.add(id(s))
-                return plan, s
-        return None
+                if all(y < floor for _, _, y in plan):
+                    self.used.add(id(s))
+                    return plan, s
+                low = low or (plan, s)
+        if low:
+            self.used.add(id(low[1]))
+        return low
 
     def fidget(self, rng, x0, y0, bounds, reach=MICRO, within=None, allowed=None):
         """A small move without a purpose, as recorded, or None. within: the longest it may take, in s.
