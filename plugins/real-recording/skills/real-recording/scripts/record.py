@@ -156,6 +156,7 @@ class Ui:
         self.hand, self.page, self.area, self.out = hand, page, area, out
         self.ox, self.oy, self.dpr = area.left, area.top, 1.0
         self.t0, self.marks = time.perf_counter(), []
+        self._still_read = False
 
     def calibrate(self):
         """Find where the page's (0, 0) is on screen from one real mouse move."""
@@ -278,14 +279,13 @@ class Ui:
         self.hand.scroll(notches)
 
     def _drift_plan(self, lo_sq=1, hi_sq=25, anchor=None, max_radius=6, style=None):
-        """Mixed micro-drift: slow meandering tremor (1-2 px, 0.07-0.18 s, straightness 0.3-0.7)
-        or smooth shift (2-3 px, 0.03-0.06 s, 3-6 px), without 180-deg fold-backs."""
+        """Mix a brief twitch, a meandering tremor and a smooth shift."""
         hand = self.hand
         rng = hand.rng
         x, y = hand.at
         r2 = max_radius * max_radius
         if style is None:
-            mode = "small" if hi_sq <= 4 else ("tremor" if rng.random() < 0.5 else "smooth")
+            mode = "small" if hi_sq <= 4 else rng.choices(("tremor", "twitch", "smooth"), (60, 16, 24))[0]
         else:
             mode = style
         eff_lo = max(lo_sq, 9) if mode == "smooth" and hi_sq >= 9 else lo_sq
@@ -294,10 +294,24 @@ class Ui:
         def within(px, py):
             return anchor is None or (px - anchor[0]) ** 2 + (py - anchor[1]) ** 2 <= r2
 
+        if mode == "twitch":
+            directions = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            rng.shuffle(directions)
+            for sx, sy in directions:
+                length = rng.choice((1, 2)) if lo_sq <= 1 else 2
+                px, py = x + length * sx, y + length * sy
+                if not (lo_sq <= length ** 2 <= hi_sq and within(px, py)):
+                    continue
+                duration = rng.uniform(0.04, 0.14)
+                if length == 2 and lo_sq <= 1 and rng.random() < 0.7 and within(x + sx, y + sy):
+                    return [(0, x, y), (duration * 0.45, px, py), (duration, x + sx, y + sy)]
+                return [(0, x, y), (duration, px, py)]
+            return None
+
         fallback = None
         for attempt in range(64):
             if mode == "tremor":
-                n = rng.choice((3, 3, 4, 4, 5)) if hi_sq >= 16 else rng.choice((2, 3, 3, 4))
+                n = rng.choice((2, 2, 3, 3, 4))
             elif mode == "small":
                 n = rng.choice((2, 3))
             else:
@@ -377,19 +391,21 @@ class Ui:
         n_steps = len(chosen) - 1
         for px, py in chosen[1:]:
             if mode == "tremor":
-                t += rng.uniform(0.07, 0.18)
+                remaining = n_steps - len(plan)
+                t += rng.uniform(max(0.05, 0.12 - t - remaining * 0.12),
+                                 min(0.12, 0.36 - t - remaining * 0.05))
             elif mode == "small":
                 t += rng.uniform(0.04, 0.085) if n_steps <= 2 else rng.uniform(0.03, 0.06)
             else:
-                t += rng.uniform(0.03, 0.06)
+                t += rng.uniform(0.024, 0.043) if len(plan) == 1 else rng.uniform(0.045, 0.078)
             plan.append((t, px, py))
         return plan
 
     def _pick_read_drift(self, budget, anchor):
-        for lo_sq, hi_sq in ((4, 36), (2, 25)):
+        for lo_sq, hi_sq in ((1, 36), (2, 25)):
             plan = self._drift_plan(lo_sq, hi_sq, anchor=anchor, max_radius=6)
             if plan and plan[-1][0] > budget:
-                plan = self._drift_plan(lo_sq, hi_sq, anchor=anchor, max_radius=6, style="smooth")
+                plan = self._drift_plan(lo_sq, hi_sq, anchor=anchor, max_radius=6, style="twitch")
             if plan and plan[-1][0] <= budget and self.same_place(plan):
                 return plan
         return None
@@ -400,7 +416,11 @@ class Ui:
         duration = hand.rng.uniform(lo, hi)
         end = hand.now() + duration
         if not hand.strokes:
-            if drift and duration >= 0.30 and hand.at and self.page and hand.rng.random() < 0.72:
+            long_read = duration >= 0.45
+            chance = 0.95 if long_read and self._still_read else 0.72
+            if long_read:
+                self._still_read = True
+            if drift and duration >= 0.30 and hand.at and self.page and hand.rng.random() < chance:
                 anchor = hand.at
                 two = duration >= 1.1 and hand.rng.random() < 0.40
                 for seg in range(2 if two else 1):
@@ -420,6 +440,8 @@ class Ui:
                     hi_wait = min(avail, 0.38 * rem) if two and seg == 0 else avail
                     hand.wait(hand.rng.uniform(lead_lo, max(lead_lo, hi_wait)))
                     hand.follow(plan)
+                    if long_read:
+                        self._still_read = False
             return hand.wait(max(0, end - hand.now()))
         hand.wait(0.3, 0.6)
         if hand.rng.random() < 0.5 and hand.at and hand.bounds and (plan := hand.strokes.fidget(hand.rng, *hand.at, hand.bounds)):
@@ -448,7 +470,9 @@ class Ui:
             return bool(self.page.evaluate(
                 "s => { const out = p => p[0] < 0 || p[1] < 0 || p[0] >= window.innerWidth || p[1] >= window.innerHeight; "
                 "if (s.every(out)) return true; "
-                "const e = s.map(p => document.elementFromPoint(...p)); return e.length > 0 && e.every(x => x === e[0]); }",
+                "if (s.some(out)) return false; "
+                "const host = el => el?.closest?.('button,a,[role=tab],[role=button],[role=option],input,textarea,select,[aria-label]') || el; "
+                "const e = s.map(p => host(document.elementFromPoint(...p))); return e.every(x => x === e[0]); }",
                 spots))
         except Exception:
             x0, y0 = plan[0][1], plan[0][2]
