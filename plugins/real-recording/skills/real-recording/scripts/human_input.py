@@ -10,7 +10,6 @@ import math
 import os
 import random
 import subprocess
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -597,27 +596,40 @@ def _own_overlap(events, habits, rng):
             a["hold"] = b["gap"] * rng.uniform(0.8, 0.98)
 
 
-def plan_typing(text, seed, paste_code=False, wpm=SPEEDS[DEFAULT_SPEED]["wpm"], habits=None, **knobs):
-    """Key events from human-typing, paced to an effective wpm: {k, ch|text, gap, hold}. Other knobs
-    are its flags (typo, retype, think)."""
-    own = {"typo": habits["fixes"] / SLIPS, "retype": habits["redo"] / WORDS} if habits else {}
-    knobs = {"think": 0.01, **own, **knobs}
-    body = text.rstrip("\n")  # the planner drops newlines at the end
-    fd, name = tempfile.mkstemp(suffix=".txt")
-    try:
-        with open(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(body)
-        cmd = ["node", humantype_script(), "plan", "--text-file", name, "--target", "browsermcp",
-               "--newline", "enter", "--timeline", "--seed", str(seed), "--mode", "light" if paste_code else "off"]
-        for k, v in knobs.items():
-            cmd += [f"--{k}", str(v)]
-        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
-    finally:
-        os.unlink(name)
+# What `humantype.mjs plan --timeline` does, for many seeds in one start of node. No arguments: with its own path
+# as one the module would run its command line.
+DRAFTS_JS = """
+import { readFileSync } from 'node:fs';
+const { module, text, light, jobs } = JSON.parse(readFileSync(0, 'utf8'));
+const { plan, detectSpans } = await import(module);
+const spans = light ? detectSpans(text, { min: 8 }).filter(s => s.paste) : [];
+console.log(JSON.stringify(jobs.map(job => {
+  const p = plan(text, { ...job, spans });
+  if (p.final !== text) throw new Error('plan does not reproduce text: ' + JSON.stringify(p.final));
+  return p.events;
+})));
+"""
+
+
+def draft_typing(text, jobs, paste_code=False):
+    """The unpaced events of each (seed, habits, knobs) of jobs, for plan_typing(draft=...)."""
+    asked = []
+    for seed, habits, knobs in jobs:
+        own = {"typo": habits["fixes"] / SLIPS, "retype": habits["redo"] / WORDS} if habits else {}
+        asked.append({"think": 0.01, **own, **{k: v for k, v in knobs.items() if k != "wpm"}, "seed": seed})
+    body = text.replace("\r\n", "\n").rstrip("\n")  # plan_typing() adds the newlines at the end
+    r = subprocess.run(["node", "--input-type=module", "-e", DRAFTS_JS], capture_output=True, text=True, encoding="utf-8",
+                       input=json.dumps({"module": Path(humantype_script()).as_uri(), "text": body, "light": bool(paste_code), "jobs": asked}))
     if r.returncode:
         raise RuntimeError(f"humantype plan failed: {r.stderr.strip()}")
-    events = json.loads(r.stdout)
-    events = events["events"] if isinstance(events, dict) else events
+    return json.loads(r.stdout)
+
+
+def plan_typing(text, seed, paste_code=False, wpm=SPEEDS[DEFAULT_SPEED]["wpm"], habits=None, draft=None, **knobs):
+    """Key events from human-typing, paced to an effective wpm: {k, ch|text, gap, hold}. Other knobs
+    are its flags (typo, retype, think). draft: what draft_typing() gave for the same arguments."""
+    events = draft_typing(text, [(seed, habits, knobs)], paste_code)[0] if draft is None else draft
+    body = text.rstrip("\n")
     rng = random.Random(seed)
     events += [{"k": "char", "ch": "\n", "gap": rng.uniform(120, 260), "hold": rng.uniform(60, 100)} for _ in text[len(body):]]
     return set_pace(events, text, wpm, rng, habits)
@@ -722,6 +734,7 @@ class Hand:
         self.rng = random.Random(self.seed)
         self.down, self.button, self.at, self.foreign = {}, False, None, None
         self.moved = None  # now() when the pointer last moved
+        self.reloaded_at = None  # now() when the browser was last told by key to reload
         self.released_at = None  # now() when the last click let go
         self.acted = None  # now() after the last keys or scrolling
         self.on_keys = False
@@ -831,16 +844,19 @@ class Hand:
     def touch(self, allowed=None, brisk=False):
         """Back from the keys: the hand takes hold of the mouse, nudging it 3-10 px, before it moves off.
         Three times in ten it only pauses. With recorded strokes the nudge is a small shift once made by this hand.
-        brisk: a move follows at once, so six in ten have no nudge and the rest after one is short.
+        brisk: a move follows at once and is itself the first touch: only a short pause, as a nudge with a rest
+        after it looks like two starts.
         allowed(plan): whether the nudge may be made; without it there is none."""
         self.on_keys = False
+        if brisk:
+            return self.wait(0.08, 0.22)
         self.wait(0.15, 0.35)
-        if not allowed or not self.at or self.rng.random() < (0.6 if brisk else 0.3):
+        if not allowed or not self.at or self.rng.random() < 0.3:
             return
         x, y = self.at
         if self.strokes and self.bounds and (plan := self.strokes.fidget(self.rng, x, y, self.bounds, within=0.6, allowed=allowed)):
             self.follow(plan, real=True)
-            return self._settle(brisk)
+            return self._settle()
         for _ in range(8):
             far, turn, span = self.rng.uniform(3, 10), self.rng.uniform(0, math.tau), self.rng.uniform(0.12, 0.25)
             n = round(span * 120)
@@ -848,12 +864,11 @@ class Hand:
                     for i in range(n + 1)]
             if allowed(plan):
                 self.follow(plan)
-                return self._settle(brisk)
+                return self._settle()
 
-    def _settle(self, brisk=False):
+    def _settle(self):
         """The hand closes on the mouse first; a throw right after the nudge would be one jerk."""
-        middle, spread, least, most = (0.08, 0.35, 0.04, 0.16) if brisk else (0.14, 0.4, 0.06, 0.35)
-        self.wait(_clip(self.rng.lognormvariate(math.log(middle), spread), least, most))
+        self.wait(_clip(self.rng.lognormvariate(math.log(0.14), 0.4), 0.06, 0.35))
 
     def move(self, x, y, size=40, slow=1.0, care=1.0, loose=False):
         if self.on_keys:
@@ -902,7 +917,8 @@ class Hand:
     def release(self):
         self._mouse(LEFT_UP)
 
-    def click(self, x, y, size=40, times=1, glide=True, slow=1.0):
+    def click(self, x, y, size=40, times=1, glide=True, slow=1.0, stayed=False):
+        """stayed: the pointer has been resting on the target, so the aiming is over and only a short pause is left."""
         if self.on_keys:
             self.touch()
         self.on_keys = False
@@ -922,6 +938,7 @@ class Hand:
         self.follow(plan, press_at, **({"real": True} if real else {}))
         if press_at is None:
             self.wait(min(real["dwell"], 400) / 1000 if real else
+                      self.rng.uniform(0.06, 0.16) if stayed else
                       pause_before_click(self.rng, self.speed["mouse"], self.mouse_habits))
             self.note("click")
         for i in range(times):
@@ -992,17 +1009,27 @@ class Hand:
             time.sleep(self.rng.uniform(0.02, 0.06))
             self._key(vk, up=True)
         self.on_keys, self.acted = True, self.now()
+        if {"ctrl", "r"} <= set(names):
+            self.reloaded_at = self.acted
 
     def _typing_key(self, text, paste_code, fixes, knobs):
         return (text, bool(paste_code), tuple(fixes) if fixes is not None else None, tuple(sorted(knobs.items())))
 
     def _build_typing_plan(self, rng, text, paste_code, fixes, typing_habits, knobs):
-        spare = None
+        """Starts node once for many candidates: a short text seldom has the corrections asked for, and a start for
+        each took seconds. Draws from rng only the seeds it looked at."""
+        ahead, jobs = random.Random(), []
+        ahead.setstate(rng.getstate())
         for i in range(400):
             own = typing_habits
             if own and fixes and i > 20:  # the flow wants fewer slips than this user makes
                 own = {**own, **{k: own[k] * 0.9 ** (i - 20) for k in ("fixes", "redo")}}
-            events = plan_typing(text, rng.randrange(1 << 30), paste_code, habits=own, **knobs)
+            jobs.append((ahead.randrange(1 << 30), own, knobs))
+        spare, drafts = None, []
+        for i, (_, own, _) in enumerate(jobs):
+            if i == len(drafts):
+                drafts += draft_typing(text, jobs[i:i + (40 if fixes else 5)], paste_code)
+            events = plan_typing(text, rng.randrange(1 << 30), paste_code, habits=own, draft=drafts[i], **knobs)
             n, needless = edits(events, text)
             if fixes:
                 if not needless and fixes[0] <= n <= fixes[1]:
@@ -1057,6 +1084,7 @@ class Hand:
             events, n = box["ok"]
         else:
             events, n = self._build_typing_plan(self.rng, text, paste_code, fixes, self.typing_habits, knobs)
+        planned = time.perf_counter()
         span = sum(e["gap"] for e in events[1:])
         self.note("type", chars=len(text), keys=len(events), fixes=n, ms=round(span),
                   wpm=round((len(text) - 1) / 5 / (span / 60000)) if span else 0)
@@ -1067,8 +1095,16 @@ class Hand:
         saved = None
         if any(e["k"] == "paste" for e in events):
             saved = _clipboard()
+        acts, said = self._strokes(events), self.log[-1]
+        due = max(t_enter + (max(0, acts[0][0]) / 1000 if acts else 0), first or 0)
         try:
-            self._play(self._strokes(events), start_at=t_enter, not_before=first)
+            began = self._play(acts, start_at=t_enter, not_before=first)
+            if began is not None:
+                # A dry run's clock runs fast, the planner does not: there these are real ms.
+                real = 1000 / max(1, getattr(time, "times", 1))
+                said.update(waited=round((planned - t_enter) * real), behind=round((began - due) * real))
+                if first is not None:
+                    said["first"] = round((began - moved) * 1000)
         finally:
             if saved is not None:
                 _clipboard(saved)
@@ -1121,7 +1157,8 @@ class Hand:
         return sorted(acts, key=lambda a: a[0])
 
     def _play(self, acts, start_at=None, not_before=None):
-        """not_before: the earliest time of the first key."""
+        """not_before: the earliest time of the first key. Returns when that came."""
+        began = None
         self.check()
         lead = acts[0][0] if acts else 0
         now = time.perf_counter()
@@ -1138,6 +1175,7 @@ class Hand:
                 self.check()
                 time.sleep(0.04)
             _sleep_until(due)
+            began = time.perf_counter() if began is None else began
             self.check()
             if act == "down":
                 if arg in self.down:  # same key again: let it go first
@@ -1152,6 +1190,7 @@ class Hand:
                 self.hotkey("ctrl", "v")
             else:
                 self._text(arg)
+        return began
 
 
 def _clipboard(text=None):

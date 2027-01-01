@@ -1054,7 +1054,7 @@ class PlanTest(unittest.TestCase):
             hand.speed, hand.typing_habits, hand.strokes = hi.SPEEDS["fast"], None, None
             hand.at = (100, 100)
             hand.check = hand.wait = lambda *a, **kw: None
-            hand._strokes = lambda events: events
+            hand._strokes = lambda events: [(e["gap"], "down", e["s"]) for e in events]
             hand.played = []
             hand._play = lambda acts, **kw: hand.played.append(acts)
             return hand
@@ -1619,14 +1619,13 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(len(after), len(plans))
         self.assertTrue(0.06 <= min(after) and max(after) <= 0.35 and 0.12 <= statistics.median(after) <= 0.16)
         self.assertTrue(all(3 <= math.dist((300, 300), p[-1][1:]) <= 10 and 0.12 <= p[-1][0] <= 0.25 for p in plans))
-        # Right before a move the nudge is rarer and the rest after it short.
+        # Right before a move there is one short pause: a nudge and a rest would look like two starts.
         waits.clear(), plans.clear()
         for _ in range(400):
+            hand.on_keys = True
             hand.touch(lambda plan: True, brisk=True)
-        self.assertTrue(0.33 <= len(plans) / 400 <= 0.47, len(plans))
-        after = [w[0] for w in waits if w != (0.15, 0.35)]
-        self.assertEqual(len(after), len(plans))
-        self.assertTrue(0.04 <= min(after) and max(after) <= 0.16 and 0.07 <= statistics.median(after) <= 0.09)
+            self.assertFalse(hand.on_keys)
+        self.assertEqual((plans, waits), ([], [(0.08, 0.22)] * 400))
         # Where every nudge would change something, and without a check, the hand only pauses.
         plans.clear()
         hand.touch(lambda plan: False)
@@ -1641,13 +1640,60 @@ class PlanTest(unittest.TestCase):
             mouse.reset_mock()
             call()
             self.assertEqual([c[0] for c in mouse.mock_calls][:2], ["touch", then])
-            self.assertEqual(mouse.touch.call_args, mock.call(ui.same_place, brisk=True))
+            self.assertEqual(mouse.touch.call_args, mock.call(brisk=True))
         ui.back_to_mouse()  # asked for by the flow, as during a wait: the full touch
-        self.assertEqual(mouse.touch.call_args, mock.call(ui.same_place))
+        self.assertEqual(mouse.touch.call_args, mock.call(ui._quiet_place))
         mouse.on_keys = False
         mouse.reset_mock()
         ui.move((600, 300))
         mouse.touch.assert_not_called()
+
+    def test_back_to_mouse_only_pauses_over_a_page_being_rebuilt(self):
+        mouse = mock.Mock(rng=random.Random(5), at=(610, 310), strokes=None, on_keys=True, reloaded_at=None)
+        mouse.now.side_effect = lambda: 20.0
+        page, state = mock.Mock(), {"ready": "complete", "telling": False}
+        page.evaluate.side_effect = lambda js, arg=None: (
+            state["ready"] if arg is None else state["telling"] if "telling" in js else True)
+        ui = record.Ui(mouse, page, SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
+        for ready, reloaded, want in (("complete", None, ui._quiet_place), ("loading", None, None),
+                                      ("complete", 19.5, None), ("complete", 20.0 - record.RELOAD, ui._quiet_place)):
+            state["ready"], mouse.reloaded_at = ready, reloaded
+            ui.back_to_mouse()
+            self.assertEqual(mouse.touch.call_args, mock.call(want), (ready, reloaded))
+        # A nudge that stays over one element may still not end on an icon with a tooltip.
+        plan = [(0, 610, 310), (0.2, 616, 312)]
+        self.assertTrue(ui._quiet_place(plan))
+        state["telling"] = True
+        self.assertFalse(ui._quiet_place(plan))
+
+    def test_the_reload_shortcut_is_noted(self):
+        hand = object.__new__(hi.Hand)
+        hand.rng, hand.vk, hand.reloaded_at = random.Random(5), hi.VK, None
+        hand.check, hand._key, hand._scan, hand.now = lambda: None, lambda *a, **kw: None, lambda ch: 65, lambda: 7.0
+        with mock.patch.object(hi.time, "sleep", lambda s: None):
+            hand.hotkey("ctrl", "a")
+            self.assertIsNone(hand.reloaded_at)
+            hand.hotkey("ctrl", "r")
+            self.assertEqual(hand.reloaded_at, 7.0)
+
+    def test_a_click_in_place_does_not_wait_twice(self):
+        def waited(**how):
+            hand = object.__new__(hi.Hand)
+            hand.rng, hand.log, hand.t0, hand.strokes, hand.at = random.Random(5), [], 0, None, (50, 50)
+            hand.speed, hand.mouse_habits, got = hi.SPEEDS["fast"], hi.PLAIN, []
+            hand.check = hand.press = hand.release = hand.follow = lambda *a, **kw: None
+            hand.wait = lambda lo, hi_v=None: got.append(lo)
+            with mock.patch.object(hi.time, "sleep", lambda s: None):
+                for _ in range(300):
+                    hand.click(50, 50, **how)
+            return [w for w in got if w != 0.08]  # 0.08: after the release
+
+        self.assertTrue(all(0.06 <= w <= 0.16 for w in waited(stayed=True)))
+        self.assertGreater(max(waited()), 0.16)
+        for at, stayed in ((610, 310), True), ((100, 100), False):
+            mouse = mock.Mock(rng=random.Random(5), at=at, strokes=None, on_keys=False)
+            record.Ui(mouse, None, mock.Mock(left=0, top=0), None).click((600, 300, 120, 100))
+            self.assertEqual(mouse.click.call_args.kwargs.get("stayed", False), stayed)
 
     def test_a_reposition_waits_for_the_last_shift_and_does_not_start_sticking(self):
         clock = [0.0]
@@ -1717,6 +1763,27 @@ class PlanTest(unittest.TestCase):
             self.assertEqual((got, n), (want, hi.edits(want, "on target")[0]))
         with mock.patch.object(hi, "plan_typing", return_value=needless), self.assertRaises(RuntimeError):
             hand._build_typing_plan(random.Random(1), "on target", False, (0, 1), None, {})
+
+    def test_one_start_of_node_plans_many_candidates(self):
+        hand, starts, real = object.__new__(hi.Hand), [], subprocess.run
+
+        def run(*a, **kw):
+            starts.append(1)
+            return real(*a, **kw)
+
+        with mock.patch.object(hi.subprocess, "run", run):
+            for seed in range(6):
+                rng, slow = random.Random(seed), random.Random(seed)
+                starts.clear()
+                got, n = hand._build_typing_plan(rng, "target $48,000", False, (1, 1), None, {"wpm": 95})
+                self.assertEqual(n, 1)
+                self.assertLessEqual(len(starts), 3)  # 12 in 100 plans have one correction
+                # The same plan as with a start for each seed, and no more drawn from rng.
+                for _ in range(400):
+                    one = hi.plan_typing("target $48,000", slow.randrange(1 << 30), wpm=95)
+                    if hi.edits(one, "target $48,000") == (1, 0):
+                        break
+                self.assertEqual((got, rng.getstate()), (one, slow.getstate()))
 
     def test_move_durations_spread(self):
         times = [hi.plan_move(random.Random(s), 0, 300, 800, 300, size=40, loose=True)[-1][0] for s in range(400)]
@@ -1944,9 +2011,24 @@ class PlanTest(unittest.TestCase):
                 first.clear()
                 hand.type("a")
                 waits.append(first[0] - hand.moved)
+                said = hand.log[-1]
+                self.assertEqual((said["waited"], said["behind"]), (0, 0))
+                self.assertAlmostEqual(said["first"], waits[-1] * 1000, delta=1)
             self.assertTrue(0.30 - 1e-6 <= min(waits) and max(waits) <= 1.10 + 1e-6, (min(waits), max(waits)))
             self.assertTrue(0.39 <= statistics.median(waits) <= 0.45)
             self.assertGreater(statistics.quantiles(waits, n=10)[-1], 0.60)  # spread, not one usual time
+            # A plan that is not ready shows, in the clip's time; a dry run's clock runs faster than the planner.
+            for times, want in (1, 2000), (0.5, 2000), (10, 200):
+                clock[0] += 5
+                hand.moved, hand.on_keys = clock[0], False
+                done = mock.Mock()
+                done.wait.side_effect = lambda: clock.__setitem__(0, clock[0] + 2)
+                events = [dict(k="char", ch="a", gap=150, hold=50)]
+                hand._warm = {hand._typing_key("a", False, None, {"wpm": 95}): [(done, {"ok": (events, 0)}, None)]}
+                with mock.patch.object(hi.time, "times", times, create=True):
+                    hand.type("a")
+                self.assertEqual(hand.log[-1]["waited"], want)
+                self.assertTrue(0.4 * want < hand.log[-1]["behind"] < want, hand.log[-1])
             # Hands that lie on the keys, and a pointer at rest for long, add nothing.
             for hand.on_keys, rest in (True, 0.05), (False, 3.0):
                 clock[0] += 5

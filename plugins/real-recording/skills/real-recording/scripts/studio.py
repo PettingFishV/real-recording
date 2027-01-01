@@ -302,17 +302,18 @@ def run(job):
     try:
         if job.look:
             return look(studio)
-        expected = {}
+        expected, late = {}, []
         for name, url in job.targets:
             t = time.time()
             marks, actions, problem, _, seen = studio.rehearse(url, job.seed)
             if problem:
                 return {"pass": False, "reason": f"dry run{'' if name == 'clip' else ' of ' + name}: {problem}", "kind": "flow", "on_screen": seen}
             expected[name] = marks
+            late += qc.failed(qc.typing_checks(actions))
             say(f"DRY RUN {'' if name == 'clip' else name + ' '}ok in {time.time() - t:.0f} s")
         seed, taken = job.seed, {name: [] for name, _ in job.targets}
         if job.dry:
-            return {"pass": True, "dry": True}
+            return {"pass": False, "dry": True, "reason": f"dry run: {late[0][3]}", "kind": "flow"} if late else {"pass": True, "dry": True}
         if qc.failed(qc.plan_checks(actions)):
             stage(f"seed {seed} plans: {qc.failed(qc.plan_checks(actions))}; taking the next")
             seed += 1

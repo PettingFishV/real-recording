@@ -346,6 +346,7 @@ class CheckTest(unittest.TestCase):
                 ("marks", {"marks": MARKS[1:]}),
                 ("no other window", {"windows": ["Update available"]}),
                 ("input on time", {"actions": ACTIONS + [{**move(700, 0), "late": 90}]}),
+                ("first key on time", {"actions": ACTIONS + [{"k": "type", "t": 5, "ms": 900, "behind": 151}]}),
                 ("moves differ", {"actions": [move(500, 1), move(505, 1), move(510, 1)]}),
                 ("moves calm", {"actions": [move(500, 2), move(640, 3), move(800, 2)]})):
             with self.subTest(want):
@@ -417,7 +418,7 @@ class CheckTest(unittest.TestCase):
 
 
 class StudioMaxPaceTest(unittest.TestCase):
-    def _run_with_flow(self, flow_text, start_pace=1, tries=5):
+    def _run_with_flow(self, flow_text, start_pace=1, tries=5, dry=False, actions=()):
         if importlib.util.find_spec("numpy"):
             import numpy  # noqa: F401  (avoid mock.patch.dict unloading C-extension on exit)
         stubs = {}
@@ -438,7 +439,7 @@ class StudioMaxPaceTest(unittest.TestCase):
                         flow=str(flow_path), targets=[("clip", "http://example.test/")],
                         static=False, serve=None, user="viewer", seed=7, again=None,
                         habits=None, strokes=None, speed="fast", set=[], size="1920x1080",
-                        fps=60, grab=None, tries=tries, pace=start_pace, look=False, dry=False,
+                        fps=60, grab=None, tries=tries, pace=start_pace, look=False, dry=dry,
                         keep_raw=False,
                     )
                     paces_set = []
@@ -456,7 +457,7 @@ class StudioMaxPaceTest(unittest.TestCase):
 
                         def rehearse(self, url, seed):
                             self.flow(url, seed)
-                            return ["end"], [], None, None, ""
+                            return ["end"], list(actions), None, None, ""
 
                         def take(self, name, url, seed, expected, last=True):
                             self.flow(url, seed)
@@ -473,7 +474,7 @@ class StudioMaxPaceTest(unittest.TestCase):
                     with mock.patch.object(studio, "Studio", FakeStudio), \
                             mock.patch.object(studio, "verdict", return_value={"pass": False}), \
                             mock.patch.object(studio, "say"):
-                        studio.run(job)
+                        self.verdict = studio.run(job)
                     return paces_set, take_paces
             finally:
                 if stubs:
@@ -485,6 +486,13 @@ class StudioMaxPaceTest(unittest.TestCase):
                         sys.modules["record_x11"] = prev_rx
                     else:
                         sys.modules.pop("record_x11", None)
+
+    def test_a_dry_run_fails_when_a_text_had_to_wait_for_its_plan(self):
+        for behind, good in (150, True), (151, False):
+            self._run_with_flow(GOOD, dry=True, actions=[{"k": "type", "t": 1, "ms": 900, "behind": behind}])
+            self.assertEqual(self.verdict["pass"], good)
+        self.assertIn("warm_type", self.verdict["reason"])
+        self.assertEqual(self.verdict["kind"], "flow")
 
     def test_max_pace_caps_escalation(self):
         paces_set, take_paces = self._run_with_flow("MAX_PACE = 2\n" + GOOD, start_pace=1, tries=4)

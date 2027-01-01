@@ -153,6 +153,8 @@ UNHURRIED = 1.8, 3.0  # times the duration of a move that has no target to hit
 TAB_STRIP = 41  # CSS px from the top of a maximised Chrome window to its toolbar
 DRIFT_MIDDLE, DRIFT_MOST = 3.0, 14.0  # px a resting hand shifts: median, longest
 FAMILIAR = 0.45  # s: a read() that starts below this is a step the user knows, not a result to look at
+GLANCE = 0.22  # s: the shortest of those; what has just come up is seen before the hand goes to it
+RELOAD = 3.0  # s after the reload shortcut in which the page is taken to be still drawing itself
 
 # What answers the pointer: a move stays over one of these, and a rest is taken beside them.
 HOSTS = ("button,a,[role=tab],[role=button],[role=option],input,textarea,select,[aria-label],.ant-select-selector,.ant-select-item,.viztype-selector-container")
@@ -248,14 +250,30 @@ class Ui:
         return min(2.5, max(0.35, self.hand.rng.lognormvariate(math.log(0.9), 0.5)))
 
     def back_to_mouse(self):
-        """After typing or a shortcut, a first small touch over what the pointer is on."""
+        """After typing or a shortcut, a first small touch over what the pointer is on. While the page is rebuilt
+        only a pause: nobody can say what will come up under the pointer."""
         if self._on_keys():
-            self.hand.touch(self.same_place)
+            reloaded, now = getattr(self.hand, "reloaded_at", None), self.hand.now()
+            fresh = isinstance(reloaded, float) and now - reloaded < RELOAD
+            self.hand.touch(None if fresh or self.page and self._rebuilding() else self._quiet_place)
+
+    def _quiet_place(self, plan):
+        """same_place(), and the way does not end on something that may answer with a tooltip."""
+        if not self.same_place(plan):
+            return False
+        x, y = plan[-1][1:]
+        if not self.page or x < self.ox or y < self.oy:
+            return True
+        try:
+            return not self.page.evaluate("([p, telling]) => !!document.elementFromPoint(...p)?.closest(telling)",
+                                          [self._page_point(x, y), TELLING])
+        except Exception:
+            return False
 
     def _take_mouse(self):
-        """back_to_mouse() right before a move: the nudge is rarer and the rest after it shorter."""
+        """back_to_mouse() right before a move: a short pause, and the move is the first touch."""
         if self._on_keys():
-            self.hand.touch(self.same_place, brisk=True)
+            self.hand.touch(brisk=True)
 
     def _pause_start(self):
         """hand.now() when the pause still running began: the last click let go or the page was ready, whichever
@@ -420,7 +438,7 @@ class Ui:
                 x, y = x + (bx + bw / 2 - x) * step, y + (by + bh / 2 - y) * step
                 unhurried = {"slow": self.hand.rng.uniform(*UNHURRIED)}
         stayed = (x, y) == at
-        self.hand.click(x, y, size, times=times, glide=glide, **unhurried)
+        self.hand.click(x, y, size, times=times, glide=glide, **({"stayed": True} if stayed else {}), **unhurried)
         at = self.hand.at
         if (not self.hand.strokes and self.page
                 and isinstance(at, (tuple, list)) and len(at) == 2
@@ -635,7 +653,9 @@ class Ui:
         since = self._pause_start() if hand.strokes and not self._on_keys() else None
         familiar = since is not None and lo < FAMILIAR
         if familiar:
-            duration = min(1.4, max(0.12, hand.rng.lognormvariate(math.log(0.38), 0.5)))
+            duration = min(1.4, hand.rng.lognormvariate(math.log(0.38), 0.5))
+            if duration < GLANCE:  # drawn again below the median, which stays; not all at one value
+                duration = hand.rng.uniform(GLANCE, 0.36)
         else:
             duration = hand.rng.uniform(lo, hi)
         end = (hand.now() if since is None else since) + duration

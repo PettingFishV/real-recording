@@ -12,6 +12,7 @@ GAP = 60             # ms between two grabs of which the second shows something 
 RESTLESS = 0.25      # share of frames with something new from which a page counts as always moving
 POINTER = 150        # changed pixels of a 480x270 picture: more than a moved pointer
 LATE = 40            # ms an input event came after its plan
+FIRST_KEY = 150      # ms the first key of a text came after the hand was ready for it
 LONG = 650           # px from end to end from which the speed of a move is judged frame by frame
 JITTER = 0.08        # rms of the part of the speed that flips between frames, over its peak; planned moves stay near 0.05
 SPIKE_FROM = 250     # px from end to end from which single frames are judged
@@ -68,6 +69,13 @@ def plan_checks(actions):
             ("moves calm", not nervous(m), "take", "two corrections in most moves")]
 
 
+def typing_checks(actions):
+    """A hand that lies over the keys and does nothing: the typing plan was not ready. Known after the dry run too."""
+    late = max((a.get("behind", 0) for a in actions if a["k"] == "type"), default=0)
+    return [("first key on time", late <= FIRST_KEY, "take",
+             f"the first key of a text came {late} ms late: call ui.warm_type() with the same arguments earlier in the flow")]
+
+
 def still(changes, seconds, actions=()):
     """(longest stretch without a change, when it starts). A small change counts only during an action: a resting hand drifts."""
     busy = [(a["t"] + LEAD - 0.1, a["t"] + LEAD + a.get("ms", 0) / 1000 + 1) for a in actions]
@@ -105,6 +113,7 @@ def judge(facts, actions, marks, expected_marks, windows=()):
         ("marks", names == list(expected_marks) and all(0 <= t <= facts["seconds"] for _, t in marks), "flow",
          f"marks {names} differ from the dry run's {list(expected_marks)}"),
         ("no other window", not windows, "flow", f"another window came up: {', '.join(windows)}; name it in WINDOWS if it belongs to the story"),
+        *typing_checks(actions),
         *plan_checks(actions)]
 
 

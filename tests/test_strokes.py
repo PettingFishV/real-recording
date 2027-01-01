@@ -315,6 +315,15 @@ class RestTest(unittest.TestCase):
         self.assertTrue(0.2 - 1e-6 <= min(familiar) and max(familiar) <= 1.4 + 0.06, (min(familiar), max(familiar)))
         self.assertTrue(0.35 <= statistics.median(familiar) <= 0.43, statistics.median(familiar))
         self.assertTrue(0.2 <= statistics.mean(f < 0.3 for f in familiar) <= 0.45)
+        quick = []
+        for seed in range(600):
+            ui = self.clicked(seed, ago=0.08)
+            released = ui.hand.released_at
+            ui.read(0.18, 0.42)
+            quick.append(self.clock[0] - released)
+        self.assertGreaterEqual(min(quick), 0.22 - 1e-6)  # never off before the new content was seen
+        self.assertLess(sum(q < 0.221 for q in quick), 12)  # and not all at that value
+        self.assertTrue(0.35 <= statistics.median(quick) <= 0.42, statistics.median(quick))
         for seed in range(100):
             ui = self.clicked(seed)
             released = ui.hand.released_at
