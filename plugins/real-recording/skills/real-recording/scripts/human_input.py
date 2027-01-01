@@ -62,7 +62,7 @@ def _odds(p, k):
 
 def _sample_legs(x0, y0, x1, y1, legs, phase, side, waves, s2, wobble=1.0, s2_blend=0.05,
                  tremor=0.0, waves2=0.0, phase2=0.0, pace_wobble=0.0015):
-    total = legs[-1][1]
+    total = max(leg[1] for leg in legs)  # a loose move's last drift may end before its throw
     out, t = [], 0.0
     while t < total:
         x, y = x0, y0
@@ -122,6 +122,8 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
     first = 0.220 * (dist / 300) ** 0.45 * _clip(rng.lognormvariate(0, 0.19 * min(1, own["spread"])), 0.78, 1.55) * own["throw"]
     if not loose:  # Fitts: a far or small target takes a little longer
         first *= _clip(0.80 + 0.06 * math.log2(dist / size + 1), 0.88, 1.15)
+        if dist < SHORT_MOVE:
+            first = max(first, 0.135)  # a short click is no teleport
     small = _clip(1 - (size - 16) / 36, 0, 1)
     draw = rng.random()
     far = _clip((dist - 450) / 250, 0, 1)
@@ -133,7 +135,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
         if size >= 36:
             fixes = min(fixes, 1)  # large targets do not need a second corrective leg
     ends, legs, t, overshot, ov_kind = [], [], 0.0, False, None
-    p_over = (0.14 + 0.14 * far) * (0.75 + 0.5 * small)
+    p_over = (0.18 + 0.15 * far) * (0.75 + 0.5 * small)
 
     def sample_overshoot():
         cap = min(40, 0.055 * dist)
@@ -154,7 +156,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
 
     if fixes:
         # The miss scatters around the target and grows with distance; most throws fall short.
-        miss = _clip(0.14 * own["miss"] * rng.lognormvariate(0, 0.50) * dist / care, 8, min(0.28 * dist, 160 * max(1, own["miss"])))
+        miss = _clip(0.10 * own["miss"] * rng.lognormvariate(0, 0.50) * dist / care, 8, min(0.20 * dist, 110 * max(1, own["miss"])))
         past = rng.random() < p_over
         if past:
             overshot = True
@@ -236,7 +238,7 @@ def plan_move(rng, x0, y0, x1, y1, size=40, scale=1.0, care=1.0, loose=False, ha
                     if fixes == 2:
                         overlap = rng.uniform(0.05, 0.30)
                     elif rng.random() < 0.45:
-                        overlap = rng.uniform(-0.10, 0.08)  # barely joined: the last approach shows its own peak
+                        overlap = rng.uniform(-0.03, 0.10)  # barely joined: the last approach shows its own peak
                     else:
                         overlap = rng.uniform(0.15, 0.36)
                     a = t - overlap * dur0 * blend

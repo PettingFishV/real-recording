@@ -14,6 +14,8 @@ POINTER = 150        # changed pixels of a 480x270 picture: more than a moved po
 LATE = 40            # ms an input event came after its plan
 LONG = 650           # px from end to end from which the speed of a move is judged frame by frame
 JITTER = 0.08        # rms of the part of the speed that flips between frames, over its peak; planned moves stay near 0.05
+SPIKE_FROM = 400     # px from end to end from which single frames are judged
+SPIKE = 0.25         # one frame's speed against the mean of its neighbours, over the peak, where fast
 BUSY = "no repeated frames", "even capture", "input on time", "steady strokes"  # failures of a machine that did not keep up
 
 
@@ -28,6 +30,18 @@ def jitter(move):
     wide = [v[0], v[0], *v, v[-1], v[-1]]
     off = [s - (wide[i] + 4 * wide[i + 1] + 6 * wide[i + 2] + 4 * wide[i + 3] + wide[i + 4]) / 16 for i, s in enumerate(v)]
     return (sum(d * d for d in off) / len(off)) ** 0.5 / max(v)
+
+
+def spike(move):
+    """The largest jump of one frame's speed away from the mean of its two neighbours, over the peak, in frames
+    faster than 40% of it. jitter() averages over the whole move, so a single such frame hides in it."""
+    v = [((b[1] - a[1]) ** 2 + (b[2] - a[2]) ** 2) ** 0.5 for a, b in zip(move, move[1:])]
+    live = [i for i, s in enumerate(v) if s]
+    if not live:
+        return 0.0
+    v = v[live[0]:live[-1] + 1]
+    top = max(v)
+    return max((abs(b - (a + c) / 2) for a, b, c in zip(v, v[1:], v[2:]) if b > 0.4 * top), default=0.0) / top
 
 
 def moves_of(actions):
@@ -73,7 +87,9 @@ def judge(facts, actions, marks, expected_marks, windows=()):
     late = max((a.get("late", 0) for a in actions), default=0)
     names = [n for n, _ in marks]
     # A recorded stroke is a person's as it is, jerks and all.
-    rough = [] if any(a.get("real") for a in actions) else [(t, j) for t, j in facts.get("jitter", []) if j > JITTER]
+    rough = [] if any(a.get("real") for a in actions) else sorted(
+        [(t, j) for t, j in facts.get("jitter", []) if j > JITTER]
+        + [(t, j) for t, j in facts.get("spike", []) if j > SPIKE])
     return [
         ("no black picture", not facts["black"], "take", f"{facts['black']} black or empty frames"),
         ("no repeated frames", not repeats, "take", f"{repeats} repeated frames in fast strokes at " + ", ".join(f"{t} s" for t, _ in facts["repeats"])),

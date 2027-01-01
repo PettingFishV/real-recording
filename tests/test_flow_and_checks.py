@@ -365,6 +365,25 @@ class CheckTest(unittest.TestCase):
         self.assertIn("steady strokes", qc.BUSY)
         self.assertEqual(self.bad(jitter=[(3.0, 0.114)], actions=ACTIONS + [{**move(500, 1), "real": True}]), [])
 
+    def test_one_frame_that_jumps(self):
+        def track(steps):
+            x, points = 0, [(0.0, 0, 0)]
+            for i, s in enumerate(steps):
+                x += s
+                points.append(((i + 1) / 60, x, 0))
+            return points
+
+        # Measured in a take: rms 0.069 let it pass, one frame at double the speed did not look like a hand.
+        taken = track([1, 14, 36, 58, 66, 130, 102, 126, 104, 86, 84, 52, 28, 11, 5, 14, 14, 10, 1])
+        self.assertLess(qc.jitter(taken), qc.JITTER)
+        self.assertGreater(qc.spike(taken), qc.SPIKE)
+        smooth = [round(120 * math.sin(math.pi * (i + 0.5) / 18) ** 2) for i in range(18)]
+        self.assertLess(qc.spike(track(smooth)), 0.1)
+        self.assertEqual(qc.spike(track([0, 0])), 0.0)
+        self.assertEqual(self.bad(spike=[(3.0, 0.2)]), [])
+        self.assertEqual(self.bad(spike=[(3.0, 0.35)]), ["steady strokes"])
+        self.assertEqual(self.bad(spike=[(3.0, 0.35)], actions=ACTIONS + [{**move(500, 1), "real": True}]), [])
+
     def test_only_long_moves_are_judged_for_jitter(self):
         stubs = {name: mock.MagicMock() for name in ("av", "cv2", "numpy") if not importlib.util.find_spec(name)}
         with mock.patch.dict(sys.modules, stubs):
@@ -374,6 +393,7 @@ class CheckTest(unittest.TestCase):
         points = [(i / 60, 100 * min(i, 8), 0) for i in range(30)] + [(i / 60, 800 + 40 * min(i - 30, 8), 0) for i in range(30, 60)]
         facts = finish.pointer_facts(points, [], None, 0.0, 60)
         self.assertEqual([t for t, _ in facts["jitter"]], [0.0])
+        self.assertEqual([t for t, _ in facts["spike"]], [0.0])  # from 400 px
 
     def test_planner_seldom_fails_the_motion_checks(self):
         rng, bad = random.Random(5), 0

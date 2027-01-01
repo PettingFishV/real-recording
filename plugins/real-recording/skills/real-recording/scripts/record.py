@@ -282,7 +282,7 @@ class Ui:
             b = (*target, 0, 0)[:4]
         return self.ox + b[0] * self.dpr, self.oy + b[1] * self.dpr, b[2] * self.dpr, b[3] * self.dpr
 
-    def _aim_box(self, bx, by, bw, bh, text=False):
+    def _aim_box(self, bx, by, bw, bh, text=False, arrow=False):
         rng = self.hand.rng
         mx = my = 0.5
         at = getattr(self.hand, "at", None)
@@ -291,30 +291,31 @@ class Ui:
             dx, dy = bx + bw / 2 - at[0], by + bh / 2 - at[1]
             far, short = math.hypot(dx, dy) or 1.0, rng.uniform(0.08, 0.14)
             mx, my = 0.5 - short * dx / far, 0.5 - short * dy / far
-        sx, edge = (0.22, 0.14) if bw > 100 else (0.16, 0.15)
+        sx, edge = (0.22, 0.14) if bw > 80 else (0.16, 0.15)
         fx = max(edge, min(1 - edge, rng.gauss(mx, sx)))
         fy = max(0.15, min(0.85, rng.gauss(my, 0.16)))
         if text and bw > 130:
-            # On the words, now and then on the arrow at the right; seldom on the bare middle.
-            fx = rng.uniform(0.84, 0.94) if rng.random() < 0.25 else rng.uniform(0.06, 0.24)
+            # On the words, now and then on the arrow of a drop-down; seldom on the bare middle.
+            fx = rng.uniform(0.84, 0.94) if arrow and rng.random() < 0.25 else rng.uniform(0.06, 0.24)
         return bx + bw * fx, by + bh * fy, min(bw, bh) or 40
 
-    def aim(self, target, text=False):
+    def aim(self, target, text=False, arrow=False):
         """(x, y, size): a point people would hit, near the middle and rarely the exact centre, and
         how many px across the target is."""
-        return self._aim_box(*self.box(target), text=text)
+        return self._aim_box(*self.box(target), text=text, arrow=arrow)
 
     def move(self, target, loose=False):
         """loose: no exact target, as when the pointer only gets out of the way."""
         self.hand.move(*self.aim(target), loose=loose)
 
-    def click(self, target, times=1, text=False, reaim=False):
-        """reaim: a pointer already inside the target but well off its middle still makes a short move."""
+    def click(self, target, times=1, text=False, reaim=False, arrow=False):
+        """text: a field with words, aimed at their start. arrow: a drop-down, whose arrow is hit now and then.
+        reaim: a pointer already inside the target but well off its middle still makes a short move."""
         bx, by, bw, bh = self.box(target)
         if self._covered(bx + bw / 2, by + bh / 2):
             self._uncover(bx + bw / 2, by + bh / 2)
             bx, by, bw, bh = self.box(target)
-        x, y, size = self._aim_box(bx, by, bw, bh, text=text)
+        x, y, size = self._aim_box(bx, by, bw, bh, text=text, arrow=arrow)
         glide = not text and (hasattr(target, "bounding_box") or len(target) == 4)
         at, unhurried = self.hand.at, {}
         if (not text and isinstance(at, (tuple, list)) and len(at) == 2 and bw > 0 and bh > 0
@@ -394,12 +395,18 @@ class Ui:
         return hi.plan_move(hand.rng, *hand.at, *spot, 40, slow, 1.0, True, hand.mouse_habits, hand.bounds)
 
     def _reposition(self, chance, toward=None, within=None):
-        """The plan of a reposition, this often and at most five times a take; half the time or more after
-        10 s without one. within: the longest it may take, in s."""
-        if self.hand.strokes or self._repositions >= 5 or not self.hand.at:
+        """The plan of a reposition, this often; half the time or more after 10 s without one. At most two,
+        one more for every 8 s of the take and seven in all, 4.5 s apart or more. within: the longest it may
+        take, in s."""
+        if self.hand.strokes or self._repositions >= 7 or not self.hand.at:
             return None
         now = self.hand.now()
         if isinstance(now, float):
+            start = getattr(self.hand, "t0", None)
+            if isinstance(start, float) and self._repositions >= 2 + (now - start) / 8:
+                return None
+            if self._repositions and self._shifted is not None and now - self._shifted < 4.5:
+                return None
             if self._shifted is None:
                 self._shifted = now
             elif now - self._shifted > 10:
@@ -555,10 +562,12 @@ class Ui:
 
     def _pick_read_drift(self, budget, anchor):
         """Several tries, then smaller ones: at the edge of a control most directions leave it."""
-        for i in range(10):
+        for i in range(16):
             lo_sq, hi_sq, radius, style = (1, 36, 6, None) if i % 2 == 0 else (2, 25, 6, None)
             if i >= 5:
                 lo_sq, hi_sq, radius, style = 2, 9, 4, "twitch" if i % 2 else "small"
+            if i >= 10:  # a narrow control: 1-2 px still fits
+                lo_sq, hi_sq, radius = 1, 4, 2
             plan = self._drift_plan(lo_sq, hi_sq, anchor=anchor, max_radius=radius, style=style)
             if plan and plan[-1][0] > budget and style != "twitch":
                 plan = self._drift_plan(lo_sq, hi_sq, anchor=anchor, max_radius=radius, style="twitch")
@@ -575,8 +584,9 @@ class Ui:
         end = hand.now() + duration
         if not hand.strokes:
             moved = getattr(hand, "moved", None)
-            still = duration >= 0.35 and isinstance(moved, float) and hand.now() - moved > 0.75
-            chance = 0.95 if still else 0.85
+            still = duration >= 0.35 and isinstance(moved, float) and hand.now() - moved > 0.60
+            # A pause that would leave the pointer lying for 0.8 s gets its drift too.
+            chance = 1.0 if still or isinstance(moved, float) and end - moved > 0.8 else 0.85
             if (drift and reposition and duration >= 0.5 and self.page
                     and (plan := self._reposition(0.35, toward, end - hand.now() - 0.2))):
                 lead = max(0.08, 0.4 * (end - hand.now() - plan[-1][0]))
@@ -600,9 +610,13 @@ class Ui:
                     if avail <= lead_lo:
                         break
                     hi_wait = min(avail, 0.38 * rem) if two and seg == 0 else avail
-                    if still and not seg:
-                        hi_wait = min(hi_wait, 0.25)  # do not add to the stillness before this pause
+                    if not seg and isinstance(moved, float):  # do not add to the stillness before this pause
+                        hi_wait = min(hi_wait, 0.20 if still else max(lead_lo, 0.65 - (hand.now() - moved)))
                     hand.wait(hand.rng.uniform(lead_lo, max(lead_lo, hi_wait)))
+                    hand.follow(plan)
+            if drift and isinstance(moved, float) and hand.at and self.page and end - hand.now() > 0.7:
+                hand.wait(0.2, 0.4)  # what is left would lie still: one more small shift
+                if plan := self._pick_read_drift(end - hand.now() - 0.1, hand.at):
                     hand.follow(plan)
             return hand.wait(max(0, end - hand.now()))
         hand.wait(0.3, 0.6)

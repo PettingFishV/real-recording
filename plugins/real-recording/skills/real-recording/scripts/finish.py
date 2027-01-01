@@ -213,5 +213,6 @@ def pointer_facts(points, hidden, trail, start, fps):
     found = track.moves(points) if points else []
     return {"repeats": [(round(m[0][0], 2), n) for m in found if (n := track.repeats(m))],
             "jitter": [(round(m[0][0], 2), round(qc.jitter(m), 3)) for m in found if math.dist(m[0][1:], m[-1][1:]) >= qc.LONG],
+            "spike": [(round(m[0][0], 2), round(qc.spike(m), 3)) for m in found if math.dist(m[0][1:], m[-1][1:]) >= qc.SPIKE_FROM],
             "moving": len(moving), "unseen": len(missing), "hidden": len(hidden),
             "travel": round(sum(math.dist(a[1:], b[1:]) for a, b in zip(points, points[1:]))) if points else 0}

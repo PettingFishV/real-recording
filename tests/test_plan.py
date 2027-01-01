@@ -32,7 +32,7 @@ def motion(seed):
 
 class PlanTest(unittest.TestCase):
     def test_motion_is_the_accepted_one(self):
-        self.assertEqual(digest(motion(7)), "96fb6fb9a79ecd20")
+        self.assertEqual(digest(motion(7)), "53bf95e666806d4f")
 
     def test_seeds_differ(self):
         self.assertNotEqual(digest(motion(7)), digest(motion(8)))
@@ -414,7 +414,7 @@ class PlanTest(unittest.TestCase):
             devs = [max(abs(y - 300) for _, _, y in hi.plan_move(rng, 200, 300, 200 + dist, 300, size=40, scale=0.78))
                     for _ in range(300)]
             if dist >= 600:  # never a ruler line across the screen
-                self.assertTrue(14 <= min(devs) <= 22)
+                self.assertTrue(12 <= min(devs) <= 22)
                 self.assertTrue(16 <= sorted(devs)[15] <= 26)
             else:
                 self.assertTrue(0.006 <= min(devs) / dist <= 0.014)
@@ -549,10 +549,13 @@ class PlanTest(unittest.TestCase):
         right = []
         for seed in range(100):
             hand.rng.seed(seed)
-            ui.click((10, 10, 400, 30), text=True)
+            ui.click((10, 10, 400, 30), text=True, arrow=True)
             x = hand.click.call_args.args[0]
             self.assertTrue(34 <= x <= 106 or 346 <= x <= 386, x)  # the words, or the arrow
             right.append(x > 300)
+            hand.rng.seed(seed)
+            ui.click((10, 10, 400, 30), text=True)  # a field has no arrow: always on the words
+            self.assertTrue(34 <= hand.click.call_args.args[0] <= 106)
             hand.rng.seed(seed)
             narrow = ui.aim((10, 10, 130, 30), text=True)
             hand.rng.seed(seed)
@@ -668,7 +671,7 @@ class PlanTest(unittest.TestCase):
             ui.read(0.35, 0.35)
         self.assertGreater(len(drifts), 60)
 
-        # A pointer that has not moved for 0.75 s drifts more surely than one that just did.
+        # A pointer that has not moved for 0.6 s always drifts; one that just did, mostly.
         drifts.clear()
         margins = []
         after_still, after_motion = [], []
@@ -685,7 +688,7 @@ class PlanTest(unittest.TestCase):
                 margins.append(clock[0] - end_t)
                 self.assertLessEqual(math.dist(plan[-1][1:], (20, 30)), 6.0 + 1e-9)
         hand.moved = None
-        self.assertTrue(0.92 <= statistics.mean(after_still) < 1.0)
+        self.assertEqual(statistics.mean(after_still), 1.0)
         self.assertTrue(0.78 <= statistics.mean(after_motion) <= 0.90)
         self.assertGreaterEqual(min(margins), 0.06 - 1e-6)
         self.assertLess(min(margins), 0.14)
@@ -1162,9 +1165,9 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(0.70 <= towards <= 0.90)
         page.evaluate.side_effect = lambda js, arg: ""
         self.assertIsNone(ui._reposition_plan())
-        # At most five a take, and none with recorded strokes.
+        # At most seven a take, and none with recorded strokes.
         page.evaluate.side_effect = lambda js, arg: "blank"
-        self.assertEqual(sum(bool(ui._reposition(1.0)) for _ in range(20)), 5)
+        self.assertEqual(sum(bool(ui._reposition(1.0)) for _ in range(20)), 7)
         ui._repositions, hand.strokes = 0, mock.Mock()
         self.assertIsNone(ui._reposition(1.0))
 
@@ -1321,6 +1324,84 @@ class PlanTest(unittest.TestCase):
                 hand.follow.reset_mock()
                 ui.wait_until(lambda: True, settle=(0.1, 0.1))
                 self.assertEqual(hand.follow.call_count, want)
+
+    def test_a_drift_that_ends_early_does_not_cut_the_throw_off(self):
+        legs = [[0.0, 0.4, 800, 0, 0.0, 1.0, 1.0], [0.2, 0.3, 10, 0, 0.0, 1.0, 1.0]]
+        pts = hi._sample_legs(0, 0, 810, 0, legs, 0.0, 0.0, 6.0, 0)
+        self.assertEqual(pts[-1], (0.4, 810, 0))
+        self.assertLess(abs(pts[-1][1] - pts[-2][1]), 2)
+
+    def test_a_short_click_is_no_teleport(self):
+        for d in (25, 89, 119):
+            self.assertGreaterEqual(min(hi.plan_move(random.Random(s), 0, 0, d, 0)[-1][0] for s in range(200)), 0.135 - 1e-9)
+        self.assertLess(min(hi.plan_move(random.Random(s), 0, 0, 40, 0, loose=True)[-1][0] for s in range(200)), 0.135)
+
+    def test_second_strokes_are_short_and_joined(self):
+        orig, seen = hi._sample_legs, {}
+
+        def spy(x0, y0, x1, y1, legs, *a, **kw):
+            seen["legs"] = [list(lg) for lg in legs]
+            return orig(x0, y0, x1, y1, legs, *a, **kw)
+
+        gaps, overlaps, over, fixed = [], [], 0, 0
+        with mock.patch.object(hi, "_sample_legs", spy):
+            for s in range(2000):
+                hi.plan_move(random.Random(s), 0, 0, 900, 0, size=40)
+                legs = seen["legs"]
+                if len(legs) == 1:
+                    continue
+                fixed += 1
+                if legs[0][2] > 900:
+                    over += 1
+                    continue
+                gaps.append(math.hypot(900 - legs[0][2], legs[0][3]))
+                if len(legs) == 2:
+                    overlaps.append((legs[0][1] - legs[1][0]) / legs[0][1])
+        self.assertLessEqual(max(gaps), 110 + 1e-6)
+        self.assertTrue(60 <= statistics.median(gaps) <= 100, statistics.median(gaps))
+        self.assertTrue(-0.03 - 1e-9 <= min(overlaps) < 0)
+        self.assertTrue(0.25 <= over / fixed <= 0.40, over / fixed)
+
+    def test_repositions_are_spaced_over_the_take(self):
+        clock = [0.0]
+        hand = SimpleNamespace(rng=random.Random(2), at=(600, 400), strokes=None, t0=0.0, now=lambda: clock[0])
+        ui = record.Ui(hand, None, SimpleNamespace(left=0, top=0), None)
+        ui._reposition_plan = lambda toward=None: [(0, 600, 400), (0.2, 640, 400)]
+        at = []
+        for k in range(1, 100):
+            clock[0] = k * 0.5
+            if ui._reposition(1.0):
+                at.append(clock[0])
+        self.assertEqual(len(at), 7)
+        self.assertGreaterEqual(min(b - a for a, b in zip(at, at[1:])), 4.5)
+        self.assertTrue(all(i < 2 + t / 8 for i, t in enumerate(at)))
+        self.assertGreater(at[-1], 30)
+
+    def test_a_long_read_leaves_no_long_still_stretch(self):
+        clock, still = [0.0], []
+        hand = SimpleNamespace(rng=random.Random(3), at=(100, 100), strokes=None, bounds=(0, 0, 1920, 1080),
+                               moved=0.0, now=lambda: clock[0])
+        hand.wait = lambda lo, hi_v=None: clock.__setitem__(0, clock[0] + (lo if hi_v is None else hand.rng.uniform(lo, hi_v)))
+
+        def follow(plan, **kw):
+            still.append(clock[0] - hand.moved)
+            clock[0] += plan[-1][0]
+            hand.moved = clock[0]
+
+        hand.follow = follow
+        page = mock.Mock()
+        page.evaluate.return_value = True
+        ui = record.Ui(hand, page, SimpleNamespace(left=0, top=0, right=1920, bottom=1080), None)
+        long = 0
+        for _ in range(400):
+            clock[0] = hand.moved = 0.0
+            still.clear()
+            ui.read(1.1, 1.1, reposition=False)
+            long += max([*still, clock[0] - hand.moved]) >= 0.8
+        self.assertLess(long / 400, 0.03)
+        # On a narrow control only shifts of 2 px stay put, and one is still found.
+        ui.same_place = lambda plan: all(math.dist(plan[0][1:], p[1:]) <= 2 for p in plan)
+        self.assertTrue(all(ui._pick_read_drift(0.5, (100, 100)) for _ in range(200)))
 
     def test_move_durations_spread(self):
         times = [hi.plan_move(random.Random(s), 0, 300, 800, 300, size=40, loose=True)[-1][0] for s in range(400)]
