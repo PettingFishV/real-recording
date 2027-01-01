@@ -64,7 +64,7 @@ def perform(ui):
 | `ui.type(text, typo=0, retype=0)` | 不出错地输入，用于数字和代码 |
 | `ui.type(text, paste_code=True)` | 代码标识符从剪贴板粘贴，不逐字敲 |
 | `ui.scroll(notches)` | 以不均匀的节奏滚动滚轮。正数向下。先把光标移到要滚动的区域上 |
-| `ui.read(lo, hi)` | 停住，让观众看清。默认 0.8-1.2 s |
+| `ui.read(lo, hi)` | 停住，让观众看清。默认 0.8-1.2 s。用 `--speed me` 时，`lo` 小于 0.45 表示手熟悉的一步：停 0.22-0.9 s，从点击或 `wait_until` 等到的那一刻算起。点击会让页面变化时，从 0.45 写起，否则页面还在动，手可能就离开了 |
 | `ui.wait_until(condition, timeout=15)` | 等到 `condition()` 为真，再稍停一下。condition 只读取状态 |
 | `ui.ready()` | 记下页面从此刻起能用。写在 `ui.wait_until()` 的条件里，条件成立时调用；下一次输入晚于 2.5 s，这次录制会被拒绝。刷新之后，等下一步要用的东西出现：load 事件可能比页面画好晚几秒 |
 | `ui.mark(name)` | 给这一刻起名。它会出现在关键帧拼图上；录对比时，在 `pair.png` 里占一行 |

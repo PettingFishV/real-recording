@@ -10,7 +10,7 @@
 - `--speed me`: a move to a target at least 12 px above the bottom edge of the screen no longer runs onto that edge, unless no recorded stroke alike stays clear of it.
 - `--speed me`: `actions.json` notes the recorded pause before each click (`dwell`) and how long the button was held (`hold`), in ms, before any limit.
 - A move, click or drag to a locator first waits, 1.5 s at most, until the page has stopped moving it. A click on a button of a dialog that was still zooming in landed beside it and closed the dialog.
-- `--speed me`: a pause is drawn once and counted from the click's release or the page's answer, whichever is later. After one, `ui.read(lo, hi)` with `lo` under 0.45 s takes 0.22-0.9 s, mostly about 0.38 s, and a longer draw is made again; other pauses last as long as the flow says.
+- `--speed me`: a pause is drawn once and counted from the click's release or the page's answer, whichever is later. After one, `ui.read(lo, hi)` with `lo` under 0.45 s takes 0.22-0.9 s, mostly about 0.38 s, and a longer draw is made again; other pauses last as long as the flow says. The flow guide now says to start at 0.45 after a click that changes the page.
 - `--speed me`: while a page loads, the first small shift comes after 0.65 s or more and is rare; there is none while the page is being rebuilt or on the browser's own controls.
 - Planned typing: the same key with and without Shift, such as `$` then `4`, is at least 150-240 ms apart.
 - `--speed me`: the pointer shifts in about three of ten longer ones. The shifts are your own recorded ones of 3-14 px; 20-60 px only on bare page in pauses over 1.2 s. A hover and `drift=False` keep the pointer still. The strokes file is cut again once for this.

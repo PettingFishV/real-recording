@@ -64,7 +64,7 @@ The app starts afresh for the dry run and for every take. State outside the cont
 | `ui.type(text, typo=0, retype=0)` | Types without mistakes, for numbers and codes |
 | `ui.type(text, paste_code=True)` | Pastes code identifiers from the clipboard instead of typing them |
 | `ui.scroll(notches)` | Turns the wheel in uneven bursts. Positive is down. Put the pointer over the pane first |
-| `ui.read(lo, hi)` | Holds still so the viewer can read. 0.8-1.2 s by default |
+| `ui.read(lo, hi)` | Holds still so the viewer can read. 0.8-1.2 s by default. With `--speed me`, `lo` under 0.45 means a step the hand knows: it takes 0.22-0.9 s, counted from the click or from the end of a `wait_until`. After a click that changes the page start at 0.45, or the hand may leave while the page still moves |
 | `ui.wait_until(condition, timeout=15)` | Waits until `condition()` is true, then settles briefly. The condition only reads state |
 | `ui.ready()` | Notes that the page can be used from now on. Call it in the condition of a `ui.wait_until()`, when that turns true; a take in which the next input comes over 2.5 s later is refused. After a reload wait for what the next step needs: the load event can come seconds after the page is drawn |
 | `ui.mark(name)` | Names this moment. It gets a place on the contact sheet; in a pair, a row in `pair.png` |
