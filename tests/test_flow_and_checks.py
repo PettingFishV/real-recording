@@ -40,11 +40,15 @@ class LintTest(unittest.TestCase):
         self.assertEqual(self.problems(pair=True), [])
         self.assertEqual(self.problems('ui.click(ui.page.locator("#a"))', 'ui.warm_type("hello")\n    ui.click(ui.page.locator("#a"))'), [])
 
+    def test_back_to_mouse(self):
+        self.assertEqual(self.problems("ui.click(", "ui.back_to_mouse()\n    ui.click("), [])
+
     def test_each_mistake_is_named(self):
         for old, new, said in (
                 ('ui.click(ui.page.locator("#a"))', 'ui.page.locator("#a").click()', "without the pointer"),
                 ('ui.click(ui.page.locator("#a"))', 'ui.page.fill("#a", "x")', "ui.type"),
                 ('ui.click(ui.page.locator("#a"))', 'ui.press("a")', "does not exist"),
+                ("ui.click(", "ui._back_to_mouse()\n    ui.click(", "ui._back_to_mouse does not exist"),
                 ('ui.mark("done")', "time.sleep(1)", "time.sleep"),
                 ('assert ui.page.locator("#b").count()', "pass", "checks nothing"),
                 ("ui.read(1.4, 1.9)", "pass", "must end with ui.read"),

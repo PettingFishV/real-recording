@@ -232,7 +232,7 @@ class Ui:
         """Seconds a pointer lies before it counts as still, a different time each time."""
         return min(2.5, max(0.35, self.hand.rng.lognormvariate(math.log(0.9), 0.5)))
 
-    def _back_to_mouse(self):
+    def back_to_mouse(self):
         """After typing or a shortcut, a first small touch over what the pointer is on."""
         if self._on_keys():
             self.hand.touch(self.same_place)
@@ -351,13 +351,13 @@ class Ui:
 
     def move(self, target, loose=False):
         """loose: no exact target, as when the pointer only gets out of the way."""
-        self._back_to_mouse()
+        self.back_to_mouse()
         self.hand.move(*self.aim(target), loose=loose)
 
     def click(self, target, times=1, text=False, reaim=False, arrow=False):
         """text: a field with words, aimed at their start. arrow: a drop-down, whose arrow is hit now and then.
         reaim: a pointer already inside the target but well off its middle still makes a short move."""
-        self._back_to_mouse()
+        self.back_to_mouse()
         bx, by, bw, bh = self.box(target)
         if self._covered(bx + bw / 2, by + bh / 2):
             self._uncover(bx + bw / 2, by + bh / 2)
@@ -486,7 +486,7 @@ class Ui:
         return plan
 
     def drag(self, start, end, keys=()):
-        self._back_to_mouse()
+        self.back_to_mouse()
         (x0, y0, size), (x1, y1, _) = self.aim(start), self.aim(end)
         self.hand.drag(x0, y0, x1, y1, size, keys)
 

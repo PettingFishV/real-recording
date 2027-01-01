@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Flows can now call `ui.back_to_mouse()` after typing or using a keyboard shortcut.
 - Planned pointer: small shifts of a resting hand are 1-14 px, mostly about 3, as long as the room on the element allows, and take 0.06-0.45 s; they are no longer a few single-pixel steps.
 - Planned pointer: after the nudge that follows typing or a shortcut the pointer lies 0.06-0.35 s before it moves off, and three times in ten there is no nudge; a reposition gathers speed over two frames and lasts at least 0.14 s.
 - Planned typing: the same key pressed twice in a row is 85-155 ms apart.
