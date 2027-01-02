@@ -9,7 +9,7 @@ FROZEN = 6.0         # s in which nothing but a resting pointer changes
 LEAD = 0.4           # s of video before the flow's clock starts (record_x11.LEAD)
 HOLD = 0.8           # s the last change stays on screen
 GAP = 60             # ms between two grabs of which the second shows something new
-RESTLESS = 0.25      # share of tenths of a second with something new from which a page counts as always moving
+RESTLESS = 0.25      # share of the tenths of each second with something new from which a page counts as always moving
 POINTER = 150        # changed pixels of a 480x270 picture: more than a moved pointer
 LATE = 40            # ms an input event came after its plan
 FIRST_KEY = 150      # ms the first key of a text came after the hand was ready for it
@@ -94,13 +94,17 @@ def still(changes, seconds, actions=()):
 
 
 def restless(changes, seconds):
-    """Whether something on the page always moves. Summed over tenths of a second: the smoother an animation is drawn, the
-    less changes from one frame to the next, so single frames of a slowed take stay under POINTER. Twice that, as a
-    pointer that crosses the screen adds up too."""
+    """Whether something on the page always moves: in every second of the last LENGTH[0] s. Loading comes in bursts, 3 s at
+    most in nine real clips of dashboards, and would pass for an animation by its share of a short clip. An animation
+    may start late, so the time before does not count.
+    Summed over tenths of a second: the smoother an animation is drawn, the less changes from one frame to the next, so
+    single frames of a slowed take stay under POINTER. Twice that, as a pointer that crosses the screen adds up too."""
     sums = {}
     for t, n in changes:
         sums[int(t * 10)] = sums.get(int(t * 10), 0) + n
-    return sum(n > 2 * POINTER for n in sums.values()) > RESTLESS * seconds * 10
+    end = int(seconds * 10)
+    return all(sum(sums.get(k, 0) > 2 * POINTER for k in range(at, at + 10)) > RESTLESS * 10
+               for at in range(max(0, end - int(LENGTH[0] * 10)), max(1, end - 9)))
 
 
 def judge(facts, actions, marks, expected_marks, windows=()):

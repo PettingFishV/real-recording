@@ -347,6 +347,24 @@ class CheckTest(unittest.TestCase):
             with self.subTest(what):
                 self.assertEqual(qc.restless([(k / 60, n) for k in range(0, 720, every)], 12.0), want)
 
+    def test_a_short_clip_of_a_page_that_loads_does_not_count_as_always_moving(self):
+        def bursts(*spans):
+            return [(k / 60, 900) for a, b in spans for k in range(round(a * 60), round(b * 60))]
+        for what, seconds, changes, want in (
+                ("one long load", 5.0, bursts((0.5, 3.5)), False),
+                ("a load at the end", 6.0, bursts((3.0, 6.0)), False),
+                ("loads in each third", 5.0, bursts((0.2, 1.0), (2.0, 2.8), (4.0, 4.9)), False),
+                ("an animation in a short clip", 5.0, bursts((0, 5)), True),
+                ("an animation after a blank start", 6.0, bursts((0.9, 6)), True),
+                ("an animation that a click starts", 12.0, bursts((6.5, 12)), True),
+                ("an animation that ended", 12.0, bursts((0, 10)), False)):
+            with self.subTest(what):
+                self.assertEqual(qc.restless(changes, seconds), want)
+
+    def test_a_load_that_ends_with_a_short_clip_is_refused(self):
+        loads = {"seconds": 6.0, "frames": 360, "changes": [(k / 60, 900) for a, b in ((1.0, 2.2), (4.5, 5.7)) for k in range(round(a * 60), round(b * 60))]}
+        self.assertEqual(self.bad(marks=[["done", 4.0], ["end", 5.8]], **loads), ["result stays"])
+
     def test_each_broken_take_fails_its_own_check(self):
         for want, change in (
                 ("no black picture", {"black": 3}),
