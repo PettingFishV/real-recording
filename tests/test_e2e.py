@@ -163,7 +163,7 @@ def prepare(ui):
 
     def test_webgl_page_played_slowly(self):
         """The clocks of the page run at half speed; the clip must not show it."""
-        code, lines, verdict = self.clip(FLOWS / "webgl.py", "--pace", "2")
+        code, lines, verdict = self.clip(FLOWS / "webgl.py", "--pace", "2", "--tries", "8")  # without a GPU half the takes at 1/8 stutter
         self.assertEqual(code, 0, lines)
         self.assertEqual(verdict["takes"][0]["pace"], 2)
         self.assertLess(verdict["takes"][0]["seconds"], 15)

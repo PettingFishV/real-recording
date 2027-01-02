@@ -10,4 +10,4 @@ def perform(ui):
     ui.mark("started")
     ui.move((900, 600))
     ui.move((200, 600))
-    ui.read(1.6, 2.0)
+    ui.read(2.4, 2.8)  # over 5 s with any seed: a slow machine needs more than one
