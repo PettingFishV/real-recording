@@ -341,6 +341,12 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(self.bad(changes=always, actions=ACTIONS + [{**move(500, 3), "t": 10.9}]), ["result stays"])
         self.assertEqual(self.bad(changes=always, actions=ACTIONS + [{**move(200, 0, 4), "t": 10.9, "rest": True}]), [])
 
+    def test_a_page_never_rests_however_often_it_is_drawn(self):
+        for what, every, n, want in (("each frame, little by little", 1, 130, True), ("15 times a second", 4, 400, True),
+                                     ("a pointer under way", 1, 27, False), ("once a second", 60, 900, False)):
+            with self.subTest(what):
+                self.assertEqual(qc.restless([(k / 60, n) for k in range(0, 720, every)], 12.0), want)
+
     def test_each_broken_take_fails_its_own_check(self):
         for want, change in (
                 ("no black picture", {"black": 3}),

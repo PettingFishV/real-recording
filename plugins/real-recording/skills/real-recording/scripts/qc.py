@@ -9,7 +9,7 @@ FROZEN = 6.0         # s in which nothing but a resting pointer changes
 LEAD = 0.4           # s of video before the flow's clock starts (record_x11.LEAD)
 HOLD = 0.8           # s the last change stays on screen
 GAP = 60             # ms between two grabs of which the second shows something new
-RESTLESS = 0.25      # share of frames with something new from which a page counts as always moving
+RESTLESS = 0.25      # share of tenths of a second with something new from which a page counts as always moving
 POINTER = 150        # changed pixels of a 480x270 picture: more than a moved pointer
 LATE = 40            # ms an input event came after its plan
 FIRST_KEY = 150      # ms the first key of a text came after the hand was ready for it
@@ -93,6 +93,16 @@ def still(changes, seconds, actions=()):
     return max((b - a, a) for a, b in zip(at, at[1:]))
 
 
+def restless(changes, seconds):
+    """Whether something on the page always moves. Summed over tenths of a second: the smoother an animation is drawn, the
+    less changes from one frame to the next, so single frames of a slowed take stay under POINTER. Twice that, as a
+    pointer that crosses the screen adds up too."""
+    sums = {}
+    for t, n in changes:
+        sums[int(t * 10)] = sums.get(int(t * 10), 0) + n
+    return sum(n > 2 * POINTER for n in sums.values()) > RESTLESS * seconds * 10
+
+
 def judge(facts, actions, marks, expected_marks, windows=()):
     """facts: from finish.finish(). windows: titles that came up beside the program's own."""
     waited, ready = idle(actions)
@@ -102,7 +112,7 @@ def judge(facts, actions, marks, expected_marks, windows=()):
     frozen, since = still(facts["changes"], facts["seconds"], actions)
     big = [t for t, n in facts["changes"] if n > POINTER]
     last = big[-1] if big else 0
-    if len(big) > RESTLESS * facts["frames"]:  # an animation never ends: what stays is the state after the last action
+    if restless(facts["changes"], facts["seconds"]):  # an animation never ends: what stays is the state after the last action
         # A hand that shifts while the viewer reads does nothing to the page.
         last = max((a["t"] + LEAD + a.get("ms", 0) / 1000 for a in actions if not a.get("rest")), default=0)
     late = max((a.get("late", 0) for a in actions), default=0)
