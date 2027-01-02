@@ -332,7 +332,8 @@ def run(job):
                 got = studio.take(name, url, seed, expected[name], attempt == job.tries - 1)
                 taken[name].append(got)
                 bad = qc.failed(got["checks"])
-                say(f"TAKE {'' if name == 'clip' else name + ' '}seed {seed}{'' if got.get('pace', 1) == 1 else f" at 1/{got['pace']} speed"}: " + ("; ".join(c[3] for c in bad) if bad else f"{got['facts']['seconds']} s, all {len(got['checks'])} checks ok"))
+                slowed = "" if got.get("pace", 1) == 1 else f" at 1/{got['pace']} speed"
+                say(f"TAKE {'' if name == 'clip' else name + ' '}seed {seed}{slowed}: " + ("; ".join(c[3] for c in bad) if bad else f"{got['facts']['seconds']} s, all {len(got['checks'])} checks ok"))
                 if any(c[2] == "flow" for c in bad):
                     return verdict(job, taken, False)
             if all(not qc.failed(t[-1]["checks"]) for t in taken.values()):
