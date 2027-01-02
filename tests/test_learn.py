@@ -10,6 +10,7 @@ import os
 import random
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -312,6 +313,18 @@ class ProfileTest(Folder):
 
 
 # --- learning ---------------------------------------------------------------------------------------
+
+class TempoTest(unittest.TestCase):
+    def test_many_texts_together_have_the_speed_of_the_profile(self):
+        """One text may be 0.78-1.25 times as fast, the middle of many is not."""
+        typing = {**PART["typing"], "wpm": 100}
+        text = "Recounted on the back shelf, two boxes were hidden"
+        drafts = hi.draft_typing(text, [(seed, typing, {}) for seed in range(80)])
+        wpm = [(len(text) - 1) / 5 / (sum(e["gap"] for e in hi.plan_typing(text, seed, wpm=100, habits=typing, draft=draft)[1:]) / 60000)
+               for seed, draft in enumerate(drafts)]
+        self.assertAlmostEqual(statistics.median(wpm), 100, delta=5)
+        self.assertTrue(77 < min(wpm) < 90 and 110 < max(wpm) < 126, (min(wpm), max(wpm)))
+
 
 class FitTest(Folder):
     def test_more_moves_get_closer(self):

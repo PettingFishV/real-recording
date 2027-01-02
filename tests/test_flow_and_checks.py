@@ -298,6 +298,13 @@ class OverlayCommandTest(unittest.TestCase):
         self.assertEqual((code, played, verdict), (2, False, None))
         self.assertRegex(said, r"(?s)^FAIL .*screenkey.*-> .*ask the owner")
 
+    def test_a_python_without_safe_unpacking_is_refused(self):
+        with mock.patch.object(clip, "tarfile", SimpleNamespace()):
+            code, said, played, _ = self.run_clip("--owner-approved-overlay", "client wants keys, asked 3 May")
+        self.assertEqual((code, played), (4, False))
+        self.assertIn("is too old", said)
+
+    @unittest.skipUnless(hasattr(tarfile, "data_filter"), "clip.py refuses this Python")  # 3.10.11, the last 3.10 installer for macOS and Windows
     def test_the_owner_can_allow_it_and_the_verdict_says_so(self):
         code, said, played, verdict = self.run_clip("--owner-approved-overlay", "client wants keys, asked 3 May")
         self.assertEqual((code, played), (0, True))
@@ -332,6 +339,7 @@ class CheckTest(unittest.TestCase):
         always = [(k / 60, 900) for k in range(720)]
         self.assertEqual(self.bad(changes=always), [])
         self.assertEqual(self.bad(changes=always, actions=ACTIONS + [{**move(500, 3), "t": 10.9}]), ["result stays"])
+        self.assertEqual(self.bad(changes=always, actions=ACTIONS + [{**move(200, 0, 4), "t": 10.9, "rest": True}]), [])
 
     def test_each_broken_take_fails_its_own_check(self):
         for want, change in (

@@ -51,6 +51,7 @@ def prepare(ui):
     _prepare(ui)
     ui.page.add_style_tag(content="* { cursor: none !important }")
 '''
+DRAWS = "black or empty", "the pointer is visible in", "the last change is on screen too briefly"  # a window, CSS, a style
 SECOND = '''
 def second():
     """False in the dry run, True in the take."""
@@ -75,7 +76,7 @@ class EndToEndTest(unittest.TestCase):
                            capture_output=True, text=True, encoding="utf-8",
                            env={**os.environ, "REALREC_DATA": self.tmp.name})  # not this machine's own profile
         lines = r.stdout.strip().splitlines()
-        self.assertLessEqual(len(lines), 10, r.stdout)
+        self.assertLessEqual(sum(not s.startswith("TAKE") for s in lines), 10, r.stdout)  # a slow machine needs more takes
         note = self.out / "verdict.json"
         return r.returncode, lines, json.loads(note.read_text(encoding="utf-8")) if note.exists() else None
 
@@ -183,7 +184,8 @@ def prepare(ui):
         self.assertEqual((verdict["speed"], verdict["profile"]), ("me", habits.checked(profile)))
         self.assertTrue(verdict["origin"].startswith("Scripted recording"))
         wpm = [a["wpm"] for a in json.loads((self.out / "take/clip/actions.json").read_text())["actions"] if a["k"] == "type" and a["chars"] >= 20]
-        self.assertTrue(all(abs(v - typing["wpm"]) < 0.05 * typing["wpm"] for v in wpm), wpm)
+        # Each text has its own tempo, 0.78-1.25 times the profile's; tests/test_learn.py checks the middle of many.
+        self.assertTrue(wpm and all(0.77 * typing["wpm"] < v < 1.26 * typing["wpm"] for v in wpm), (wpm, typing["wpm"]))
 
     def test_wrong_selector_is_found_before_recording(self):
         code, lines, _ = self.clip(self.flow("stock.py", '"#save"', '"#store"'), "--url", str(APPS / "stock/index.html"))
@@ -205,10 +207,12 @@ def prepare(ui):
     def test_second_window(self):
         self.refused("another window", 'ui.page.evaluate("window.open(\'about:blank\', \'other\', \'width=300,height=200\')")')
 
-    def refused(self, said, act, more="", last="ui.read(2.0, 2.4)"):
-        """cart.py with `act` before its last rest must be refused with `said`."""
+    def refused(self, said, act, more="", last="ui.read(2.0, 2.4)", draws=False):
+        """cart.py with `act` before its last rest must be refused with `said`. draws: the sabotage itself draws on the
+        picture, which the lint step refuses first, so it is approved here to reach the check of the take."""
         flow = self.flow("cart.py", "ui.read(2.0, 2.4)", f"{act}\n    {last}", more)
-        code, lines, verdict = self.clip(flow, "--url", str(APPS / "cart/after/index.html"), "--tries", "1")
+        code, lines, verdict = self.clip(flow, "--url", str(APPS / "cart/after/index.html"), "--tries", "1",
+                                         *(["--owner-approved-overlay", "sabotage for a test"] if draws else []))
         self.assertIn(code, (1, 3), lines)
         self.assertIn(said, " ".join(lines))
         return verdict
@@ -226,7 +230,7 @@ def prepare(ui):
                 ("another window", "second() and ui.page.evaluate(\"window.open('about:blank', 'other', 'width=300,height=200')\")", "ui.read(2.0, 2.4)", SECOND),
                 ("does not hold", "assert not second()", "ui.read(2.0, 2.4)", SECOND)):
             with self.subTest(said):
-                verdict = self.refused(said, act, more, last)
+                verdict = self.refused(said, act, more, last, draws=said in DRAWS)
                 self.assertTrue(verdict["takes"], "refused before it was recorded")
 
 
