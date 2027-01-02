@@ -39,6 +39,8 @@
 | `N repeated frames in fast strokes` | The machine was busy, or the page repaints everything on each move. Close other work and run it again with another `--seed` |
 | `the capture stood still for N ms` | The same. Video calls, builds and other containers are the usual reason |
 | `input came N ms late` | The same |
+| `the first key of a text came N ms late` | The typing plan was not ready. Call `ui.warm_type()` with the same arguments earlier in the flow, before a `read` or a click |
+| `the page is ready at N s and the hand does nothing for N s` | The flow waits for more than the next step needs, often the load event. Wait for the next target, or shorten the `read` after it |
 | `the pointer is visible in N% of the frames` | The page hides the cursor (`cursor: none`) or draws its own |
 | `N black or empty frames` | Something covered the screen, or the page flashed black |
 

@@ -52,7 +52,7 @@ python plugins/real-recording/skills/real-recording/scripts/realrec.py flow.py -
 | `clip.mp4` | The clip: H.264, yuv420p, plays in browsers. For a pair, `before.mp4` and `after.mp4` |
 | `sheet.png` | Contact sheet: the first picture whole, the others cut to where things change. For a pair, `pair.png` |
 | `verdict.json` | Every check of every take, the seeds, the marks, the speed, the numbers of the profile if one was used, and an `origin` line that says the recording is scripted |
-| `take/clip/` | The planned moves (`actions.json`), settings and marks (`take.json`), and the cursor pictures (`cursors.npz`) |
+| `take/clip/` | The moves, clicks, typing, shortcuts and scrolling with their times (`actions.json`; never which keys), settings and marks (`take.json`), and the cursor pictures (`cursors.npz`) |
 | `clip.log`, `apps.log`, `build.log` | Full log; what the programs printed, kept when the run failed; the last image build |
 
 ## Exit codes

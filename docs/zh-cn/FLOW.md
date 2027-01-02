@@ -63,6 +63,8 @@ def perform(ui):
 | `ui.type(text, fixes=None, park=None)` | 打字。`fixes=(0, 1)` 设定观众会看到几次改错。`park=target` 先把光标移开，不挡文字。`"\n"` 是 Enter，`"\t"` 是 Tab |
 | `ui.type(text, typo=0, retype=0)` | 不出错地输入，用于数字和代码 |
 | `ui.type(text, paste_code=True)` | 代码标识符从剪贴板粘贴，不逐字敲 |
+| `ui.warm_type(text, ...)` | 在后台提前规划之后那次参数相同的 `ui.type`，不要带 `park`。写在打字之前的那个 `read` 或 `click` 前面。第一个键晚了 150 ms 以上，这次录制会被拒绝 |
+| `ui.back_to_mouse()` | 打字或按快捷键之后，让手回到鼠标上，多半会轻碰一下（挪 3-10 px）。页面重建期间和 Ctrl+R 之后 3 s 内只停顿 |
 | `ui.scroll(notches)` | 以不均匀的节奏滚动滚轮。正数向下。先把光标移到要滚动的区域上 |
 | `ui.read(lo, hi)` | 停住，让观众看清。默认 0.8-1.2 s。用 `--speed me` 时，`lo` 小于 0.45 表示手熟悉的一步：停 0.22-0.9 s，从点击或 `wait_until` 等到的那一刻算起。点击会让页面变化时，从 0.45 写起，否则页面还在动，手可能就离开了 |
 | `ui.wait_until(condition, timeout=15)` | 等到 `condition()` 为真，再稍停一下。condition 只读取状态 |
@@ -79,6 +81,20 @@ target 可以是 Playwright locator、`ui.widget`、一个点 `(x, y)` 或一个
 ui.click(page.get_by_role("button", name="New"))
 ui.wait_until(lambda: page.get_by_role("dialog").is_visible())      # a dialog has opened
 ui.wait_until(lambda: page.locator(".spinner").count() == 0)        # loading is over
+```
+
+刷新之后，旧页面可能被当成新页面。刷新前先留一个标记，再等标记消失、下一个目标出现：
+
+```python
+def drawn():
+    if page.evaluate("window.__old") or not page.get_by_role("button", name="New").is_visible():
+        return False
+    ui.ready()
+    return True
+
+page.evaluate("window.__old = true")
+ui.hand.hotkey("ctrl", "r")
+ui.wait_until(drawn)
 ```
 
 ## Linux 程序

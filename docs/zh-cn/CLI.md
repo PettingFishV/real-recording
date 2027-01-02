@@ -52,7 +52,7 @@ python plugins/real-recording/skills/real-recording/scripts/realrec.py flow.py -
 | `clip.mp4` | 成品：H.264，yuv420p，浏览器可直接播放。录对比时是 `before.mp4` 和 `after.mp4` |
 | `sheet.png` | 关键帧拼图：第一张是全图，其余裁到有变化的区域。录对比时是 `pair.png` |
 | `verdict.json` | 每次录制的每项检查、seed、标记时刻、速度、所用 profile 的数值（如果用了），以及一行 `origin`，写明这是脚本录制 |
-| `take/clip/` | 规划好的动作（`actions.json`）、设置和标记（`take.json`）、光标图样（`cursors.npz`） |
+| `take/clip/` | 移动、点击、打字、快捷键和滚动及其时刻（`actions.json`，不含按了哪些键）、设置和标记（`take.json`）、光标图样（`cursors.npz`） |
 | `clip.log`、`apps.log`、`build.log` | 完整日志；各程序打印的内容，失败时保留；最近一次镜像构建 |
 
 ## 退出码

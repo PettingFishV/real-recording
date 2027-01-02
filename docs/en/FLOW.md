@@ -63,6 +63,8 @@ The app starts afresh for the dry run and for every take. State outside the cont
 | `ui.type(text, fixes=None, park=None)` | Types. `fixes=(0, 1)` sets how many corrections the viewer sees. `park=target` first moves the pointer clear of the text. `"\n"` is Enter, `"\t"` is Tab |
 | `ui.type(text, typo=0, retype=0)` | Types without mistakes, for numbers and codes |
 | `ui.type(text, paste_code=True)` | Pastes code identifiers from the clipboard instead of typing them |
+| `ui.warm_type(text, ...)` | Plans a later `ui.type` with the same arguments in the background, without `park`. Call it before the `read` or `click` that comes before the typing. A take in which the first key comes over 150 ms late is refused |
+| `ui.back_to_mouse()` | After typing or a shortcut, puts the hand back on the mouse, mostly with a nudge of 3-10 px. While the page is rebuilt, and for 3 s after Ctrl+R, it only pauses |
 | `ui.scroll(notches)` | Turns the wheel in uneven bursts. Positive is down. Put the pointer over the pane first |
 | `ui.read(lo, hi)` | Holds still so the viewer can read. 0.8-1.2 s by default. With `--speed me`, `lo` under 0.45 means a step the hand knows: it takes 0.22-0.9 s, counted from the click or from the end of a `wait_until`. After a click that changes the page start at 0.45, or the hand may leave while the page still moves |
 | `ui.wait_until(condition, timeout=15)` | Waits until `condition()` is true, then settles briefly. The condition only reads state |
@@ -79,6 +81,20 @@ The dry run plays about 12 times faster than the take. Wait for the app with `wa
 ui.click(page.get_by_role("button", name="New"))
 ui.wait_until(lambda: page.get_by_role("dialog").is_visible())      # a dialog has opened
 ui.wait_until(lambda: page.locator(".spinner").count() == 0)        # loading is over
+```
+
+After a reload the old page can pass for the new one. Set a marker before it, and wait until the marker is gone and the next target is there:
+
+```python
+def drawn():
+    if page.evaluate("window.__old") or not page.get_by_role("button", name="New").is_visible():
+        return False
+    ui.ready()
+    return True
+
+page.evaluate("window.__old = true")
+ui.hand.hotkey("ctrl", "r")
+ui.wait_until(drawn)
 ```
 
 ## Linux programs

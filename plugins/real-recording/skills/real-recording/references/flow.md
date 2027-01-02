@@ -27,13 +27,15 @@ The app is started afresh for the dry run and for every take. State outside the 
 | `ui.ready()` | note that the page is usable: call it in a `wait_until` condition when that turns true; the take fails if the next input comes over 2.5 s later. After a reload wait for what the next step needs, not for the load event |
 | `ui.mark(name)` | name this moment in `take.json`; it gets a place on the contact sheet, and a row in the picture of a pair |
 | `ui.type(text, fixes=(1, 2), ...)` | `fixes` = how many corrections the viewer sees. `park=target` first moves the pointer clear of the text, loosely. `wpm` overrides the preset; `typo`, `retype`, `think` go to human-typing |
+| `ui.warm_type(text, ...)` | plans a later `ui.type` with the same arguments in the background (leave out `park`). Call it before the `read` or `click` that comes before the typing; a first key over 150 ms late fails the take |
+| `ui.back_to_mouse()` | after typing or a shortcut: the hand goes back to the mouse, mostly with a 3-10 px nudge. Only a pause while the page is rebuilt and for 3 s after Ctrl+R |
 | `ui.type(text, paste_code=True)` | pastes code identifiers from the clipboard instead of typing them. Off by default: on video a paste looks like a jump |
 | `ui.scroll(notches)` | wheel in uneven bursts that end in single notches; positive goes down. Assert afterwards that what the viewer should see is inside the pane. Move the pointer over the pane first |
 | `ui.read(lo, hi)` | the pointer can shift slightly within the same element while the viewer reads; 0.8-1.2 s by default. With `--speed me`, `lo` under 0.45 means a step the hand knows: 0.22-0.9 s, counted from the click or from the end of a `wait_until`. After a click that changes the page start at 0.45, or the hand may leave while it still moves |
 | `ui.hand.hotkey("ctrl", "s")` | key chord, modifiers down first and up last |
 | `ui.widget(name, role, nth=0)` | a control of a Linux program by accessible name and role, usable as a target; `.text()`, `.checked()`, `.count()` read it. A program without an accessibility tree: `(x, y, w, h)` in window px |
 
-A condition in `wait_until` only reads state. After a reload, wait for the page's `load` event (count them with `page.on("load", ...)`): content that vanishes and comes back can be missed. The dry run plays about 12 times faster than a person, so wait for the app with `wait_until`, never by the length of a `read`.
+A condition in `wait_until` only reads state. Before a reload set a marker, `page.evaluate("window.__old = true")`; afterwards wait until it is gone and what the next step needs is there, and call `ui.ready()` then. Without the marker the old page can pass for the new one; the `load` event can come seconds after the page is drawn. The dry run plays about 12 times faster than a person, so wait for the app with `wait_until`, never by the length of a `read`.
 
 ## Text
 

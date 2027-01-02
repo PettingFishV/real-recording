@@ -51,7 +51,7 @@ python plugins/real-recording/skills/real-recording/scripts/realrec.py examples/
 
 ```text
 DRY RUN ok in 7 s
-TAKE seed 7: 14.03 s, all 13 checks ok
+TAKE seed 7: 14.03 s, all 16 checks ok
 CLIP out/clip.mp4 14.03 s, 1920x1080, 60 fps, H.264, 0 repeated frames, result on screen for the last 2.7 s
 LOOK ONCE AT out/sheet.png (first picture whole, the others cut to where things change)
 PASS in 43 s
@@ -161,7 +161,7 @@ realrec learn forget     # ends it and deletes everything
 
 ## 检查什么
 
-13 项检查全部成立，片段才会得到 `PASS`。主要的几项：
+16 项检查全部成立，片段才会得到 `PASS`。主要的几项：
 
 | 检查 | 限值 |
 | --- | --- |

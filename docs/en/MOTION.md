@@ -6,7 +6,7 @@ Every move and every key is planned before it is played. The plan depends only o
 
 With `fast`, speed and direction vary slightly along the curve. Moves under 120 px take one stroke. Most longer moves also land directly. Occasional corrections begin while the pointer slows down. Drags are slower and straighter.
 
-On a single click inside a target at least 14 px across in both dimensions, there is a 15% chance of pressing during the last 1-2 px. Double clicks and exact coordinates settle first. After typing or a shortcut the hand pauses 0.08-0.22 s before a move or click. With `ui.back_to_mouse()` it mostly nudges the mouse 3-10 px first, where nothing changes under it, and lies still for 0.06-0.35 s. A click aims a little short of the middle, on the side the pointer comes from, and a far or small target takes slightly longer. While reading a page the pointer may shift 1-14 px, mostly about 3, within one element, and now and then it moves 12-90 px to a bare spot, unhurried.
+On a single click inside a target at least 14 px across in both dimensions, there is a 15% chance of pressing during the last 1-2 px. Double clicks and exact coordinates settle first. A move, click or drag to a locator first waits, 1.5 s at most, until the page has stopped moving it. Where the pointer already rests on the target, the press follows within 0.02 s. After typing or a shortcut the hand pauses 0.08-0.22 s before a move or click. With `ui.back_to_mouse()` it mostly nudges the mouse 3-10 px first, where nothing changes under it, and lies still for 0.06-0.35 s. A click aims a little short of the middle, on the side the pointer comes from, and a far or small target takes slightly longer. While reading a page the pointer may shift 1-14 px, mostly about 3, within one element, and now and then it moves 12-90 px to a bare spot, unhurried.
 
 ## The speeds
 
@@ -14,11 +14,11 @@ On a single click inside a target at least 14 px across in both dimensions, ther
 
 | | `fast` (default) |
 | --- | --- |
-| Move of 150-350 px | 344 ms (288-408) |
-| Move of 350-700 px | 424 ms (352-520) |
-| Move of 700-1200 px | 496 ms (416-592) |
-| Moves of 350-700 px with 0 / 1 / 2 or more corrections | 80 / 18 / 2 % |
-| Pause for settled clicks, 350-700 px | 91 ms (50-169) |
+| Move of 150-350 px | 256 ms (192-344) |
+| Move of 350-700 px | 368 ms (280-480) |
+| Move of 700-1200 px | 488 ms (384-624) |
+| Moves of 350-700 px with 0 / 1 / 2 or more corrections | 90 / 10 / 0 % |
+| Pause for settled clicks, 350-700 px | 99 ms (47-209) |
 | Typing, first to last key | 95 wpm |
 
 Median and, in brackets, the 10th to 90th percentile of 4000 planned moves per row. `realrec measure` prints the whole table.
@@ -27,7 +27,7 @@ The speeds were set by eye and from a small log of real desktop mouse use. They 
 
 ### Like you: `--speed me`
 
-With recordings from `realrec learn`, no move is computed any more. Each one plays a stroke you once made, of about the same length and direction. It is mirrored where that is closer, and the few pixels missing at its end are spread along the way. Its timing, corrections, pause before the click and button time stay as they were. A target near the bottom of the screen gets, where there is one, a stroke that stays 12 px clear of the edge. A stroke comes once per take, scrolling and double clicks use your gaps, and while the viewer reads, the pointer sometimes shifts a little inside the element it is on. Drags are planned. This needs 200 recorded clicks.
+With recordings from `realrec learn`, no move is computed any more. Each one plays a stroke you once made, of about the same length and direction. It is mirrored where that is closer, and the few pixels missing at its end are spread along the way. Its timing, corrections, pause before the click and button time stay as they were. A target at least 12 px above the bottom of the screen gets, where there is one, a stroke that stays that far off the edge. A stroke comes once per take, scrolling and double clicks use your gaps, and while the viewer reads, the pointer sometimes shifts a little inside the element it is on. Drags are planned. This needs 200 recorded clicks.
 
 Why not just fit the model to you? `realrec blind` asks a classifier to tell moves from your real ones, both as a 60 fps video shows them. 0.5 means it cannot, 1.0 that it always can. Earlier preset, one person on two PCs:
 

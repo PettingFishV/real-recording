@@ -51,7 +51,7 @@ If `python` is not found, use `python3`. `doctor` builds the recorder image the 
 
 ```text
 DRY RUN ok in 7 s
-TAKE seed 7: 14.03 s, all 13 checks ok
+TAKE seed 7: 14.03 s, all 16 checks ok
 CLIP out/clip.mp4 14.03 s, 1920x1080, 60 fps, H.264, 0 repeated frames, result on screen for the last 2.7 s
 LOOK ONCE AT out/sheet.png (first picture whole, the others cut to where things change)
 PASS in 43 s
@@ -161,7 +161,7 @@ Antivirus software may warn about a program that listens to input. The mouse log
 
 ## What is checked
 
-A clip gets `PASS` only when all 13 checks hold. The main ones:
+A clip gets `PASS` only when all 16 checks hold. The main ones:
 
 | Check | Limit |
 | --- | --- |

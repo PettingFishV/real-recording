@@ -39,6 +39,8 @@
 | `N repeated frames in fast strokes` | 机器太忙，或者页面在光标每次移动时都整页重绘。关掉其他工作，换一个 `--seed` 再跑 |
 | `the capture stood still for N ms` | 同上。常见原因是视频通话、编译和其他容器 |
 | `input came N ms late` | 同上 |
+| `the first key of a text came N ms late` | 打字规划还没好。在 flow 里更早的地方，在某个 `read` 或点击之前，用相同的参数调用 `ui.warm_type()` |
+| `the page is ready at N s and the hand does nothing for N s` | flow 等的东西超出了下一步的需要，常见的是 load 事件。改成等下一个目标出现，或缩短之后的 `read` |
 | `the pointer is visible in N% of the frames` | 页面隐藏了光标（`cursor: none`），或者自己画了一个 |
 | `N black or empty frames` | 有东西盖住了屏幕，或者页面闪黑 |
 

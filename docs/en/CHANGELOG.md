@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Typing plans start `node` once for up to 40 candidates instead of once for each, so a short text with `fixes=(1, 1)` is planned in a fraction of a second. The plan for a seed is the same.
-- A new check, also in the dry run, refuses a take in which the first key of a text comes over 150 ms after the hand was ready for it. `actions.json` says for each text how long it waited for its plan (`waited`), when the first key came after the pointer's last move (`first`) and how late that was (`behind`), in ms.
+- A new check, also with `--dry`, refuses a take in which the first key of a text comes over 150 ms after the hand was ready for it. `actions.json` says for each text how long it waited for its plan (`waited`), when the first key came after the pointer's last move (`first`) and how late that was (`behind`), in ms.
 - New: `ui.ready()` in a flow notes that the page can be used. A take in which the next input comes over 2.5 s later is refused. Call it inside the condition of a `ui.wait_until()`.
 - After the keys, a move, click or drag starts after a pause of 0.08-0.22 s and no nudge. `ui.back_to_mouse()` in a flow still nudges, but only pauses while the page is rebuilt and for 3 s after Ctrl+R, and never ends on something that may have a tooltip.
 - A click where the pointer already rests waits at most 0.02 s before the press, and after `ui.move()` to the same target the click no longer asks again whether the target has stopped moving.
