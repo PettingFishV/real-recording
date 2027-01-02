@@ -262,7 +262,7 @@ class RestTest(unittest.TestCase):
             for at, plan, how in self.plans[n:]:
                 shifted += 1
                 lengths.append(math.dist(plan[0][1:], plan[-1][1:]))
-                self.assertEqual(how, {"real": True})
+                self.assertEqual(how, {"real": True, "rest": True})
                 self.assertGreaterEqual(self.clock[0] - at - plan[-1][0], 0.15 - 1e-6)  # lies still at the end
         self.assertTrue(0.22 <= shifted / 400 <= 0.38, shifted)
         self.assertTrue(all(3 <= f <= 14 for f in lengths))

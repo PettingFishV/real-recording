@@ -103,7 +103,8 @@ def judge(facts, actions, marks, expected_marks, windows=()):
     big = [t for t, n in facts["changes"] if n > POINTER]
     last = big[-1] if big else 0
     if len(big) > RESTLESS * facts["frames"]:  # an animation never ends: what stays is the state after the last action
-        last = max((a["t"] + LEAD + a.get("ms", 0) / 1000 for a in actions), default=0)
+        # A hand that shifts while the viewer reads does nothing to the page.
+        last = max((a["t"] + LEAD + a.get("ms", 0) / 1000 for a in actions if not a.get("rest")), default=0)
     late = max((a.get("late", 0) for a in actions), default=0)
     names = [n for n, _ in marks]
     # A recorded stroke is a person's as it is, jerks and all.

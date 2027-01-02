@@ -19,7 +19,7 @@ There are two kinds of failure. **Bad luck** means another take may pass, so one
 | Not frozen | nothing but a resting pointer for at most 6 s | flow | A wait the viewer should not sit through |
 | No idle wait | at most 2.5 s from `ui.ready()` to the next input; shifts under 15 px do not count | bad luck | The page was usable and the hand did nothing. A tab that still shows its spinner hides this from "Not frozen". In one take the page was drawn 6.4 s before the hand moved, as the flow waited for the load event. Only flows that call `ui.ready()` are checked |
 | Something happens | more than the pointer changes | flow | Otherwise the click did nothing visible |
-| Result stays | the last change is on screen for at least 0.8 s | flow | The viewer has to see how it ends. On a page where something always moves, the last action counts instead of the last change |
+| Result stays | the last change is on screen for at least 0.8 s | flow | The viewer has to see how it ends. On a page where something always moves, the last action counts instead of the last change; shifts of the resting hand during a `ui.read` are no action |
 | Marks | the same as in the dry run | flow | The story took another path than the one tested |
 | No other window | none, unless named in `WINDOWS` | flow | Update notices, crash dialogs, pop-ups |
 

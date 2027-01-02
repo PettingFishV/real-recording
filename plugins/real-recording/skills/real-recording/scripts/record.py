@@ -690,7 +690,7 @@ class Ui:
                     and self._cooled() and (plan := self._reposition(0.35, toward, end - hand.now() - 0.2))):
                 lead = max(0.08, 0.4 * (end - hand.now() - plan[-1][0]))
                 hand.wait(hand.rng.uniform(0.08, min(lead, 0.25) if still else lead))
-                hand.follow(plan)
+                hand.follow(plan, rest=True)
                 self._drifted()
             elif drift and duration >= 0.30 and hand.at and self.page and hand.rng.random() < chance:
                 anchor = hand.at
@@ -714,12 +714,12 @@ class Ui:
                         hi_wait = min(hi_wait, 0.15 if still else max(lead_lo, self._patience() - (hand.now() - moved)))
                     hand.wait(hand.rng.uniform(lead_lo, max(lead_lo, hi_wait)))
                     if self._cooled():
-                        hand.follow(plan)
+                        hand.follow(plan, rest=True)
                         self._drifted()
             if drift and isinstance(moved, float) and hand.at and self.page and end - hand.now() > 0.7:
                 hand.wait(0.2, 0.4)  # what is left would lie still: one more small shift
                 if self._cooled() and (plan := self._pick_read_drift(end - hand.now() - 0.1, hand.at)):
-                    hand.follow(plan)
+                    hand.follow(plan, rest=True)
                     self._drifted()
             return hand.wait(max(0, end - hand.now()))
         # A hand that has just clicked mostly rests: a shift now and then, and only in a pause with room around it.
@@ -728,7 +728,7 @@ class Ui:
             plan, real = self._own_shift(end - hand.now() - tail - 0.08, wide=duration > 1.2)
             if plan:
                 hand.wait(hand.rng.uniform(0.08, max(0.08, end - hand.now() - plan[-1][0] - tail)))
-                hand.follow(plan, **({"real": True} if real else {}))
+                hand.follow(plan, rest=True, **({"real": True} if real else {}))
                 self._drifted()
         hand.wait(max(0, end - hand.now()))
         self._read_at = hand.now()
